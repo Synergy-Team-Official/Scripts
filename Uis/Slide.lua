@@ -156,7 +156,7 @@ function Window:SaveConfig()
     for key, value in pairs(self.ConfigValues) do
         local flag = key:match("^interface%.slide%.(.+)$")
         if flag and self.HeldFlags and self.HeldFlags[flag] then value = false end
-        stored[key] = encode(value)
+        if key ~= "interface.window.position" then stored[key] = encode(value) end
     end
     local ok, body = pcall(HttpService.JSONEncode, HttpService, {Version = 2, Flags = stored})
     if not ok then return false end
@@ -175,7 +175,7 @@ function Window:LoadConfig()
     for key, value in pairs(flags) do
         if type(key) == "string" then
             local id = self.Options.Migrations[key] or key
-            result[id] = decode(value)
+            if id ~= "interface.window.position" then result[id] = decode(value) end
         end
     end
     self.ConfigValues = result
@@ -1515,7 +1515,7 @@ local function fitSlideToScreen()
         effectiveScale = math.min(effectiveScale, availableWidth / logicalWidth, availableHeight / logicalHeight)
         SlideBindings.holderScale.Scale = effectiveScale
         holder.Size = UDim2.fromOffset(logicalWidth, holder:GetAttribute("Minimized") and SlideBindings.HEADER_HEIGHT or logicalHeight)
-        SlideBindings.slideDefaultPosition = UDim2.new(0.5, 0, 0.5, (safeTop - safeBottom) * 0.5)
+        SlideBindings.slideDefaultPosition = UDim2.fromScale(0.5, 0.5)
         if mobileLayoutUpdate then mobileLayoutUpdate(logicalWidth) end
         if updateWindowOrigin then updateWindowOrigin(SlideBindings.slideDefaultPosition) else holder.Position = SlideBindings.slideDefaultPosition end
     else
@@ -4093,8 +4093,6 @@ end)
 connect(UserInputService.InputEnded, function(input)
     if dragActive and (input == dragInput or input.UserInputType == Enum.UserInputType.MouseButton1 and dragInput.UserInputType == Enum.UserInputType.MouseButton1) then
         dragActive = false
-        api.ConfigValues["interface.window.position"] = {dragTarget.X.Scale, dragTarget.X.Offset, dragTarget.Y.Scale, dragTarget.Y.Offset}
-        api:_scheduleSave()
     end
 end)
 function window:ResetWindowPosition()
@@ -4104,12 +4102,9 @@ function window:ResetWindowPosition()
     self.ConfigValues["interface.window.position"] = nil
     self:_scheduleSave()
 end
-local savedPosition = api.ConfigValues["interface.window.position"]
-if type(savedPosition) == "table" and #savedPosition == 4 then
-    userMoved = true
-    dragTarget = UDim2.new(savedPosition[1], savedPosition[2], savedPosition[3], savedPosition[4])
-    holder.Position = dragTarget
-end
+userMoved = false
+dragTarget = UDim2.fromScale(0.5, 0.5)
+holder.Position = dragTarget
 local function createMobileToggle()
     if not slideMobile or api.Options.ShowMobileButton == false then return end
     local mobileToggle = _SlideHelpers.create("ImageButton", {
@@ -4345,6 +4340,9 @@ if not root and window.Options.RootMode ~= "PlayerGui" and type(gethui) == "func
 end
 if not root then root = LocalPlayer:WaitForChild("PlayerGui") end
 screen.Parent = root
+userMoved = false
+dragTarget = UDim2.fromScale(0.5, 0.5)
+holder.Position = dragTarget
 window.Visible = window.Options.Visible ~= false
 holder.Visible = window.Visible
 fitSlideToScreen()
