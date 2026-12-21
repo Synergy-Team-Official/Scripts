@@ -6,7 +6,7 @@ local HttpService = game:GetService("HttpService")
 local LocalPlayer = Players.LocalPlayer or Players.PlayerAdded:Wait()
 local IsMobile = UserInputService.TouchEnabled and not UserInputService.MouseEnabled
 
-local Slide = {Version = "2.0.0", Windows = {}, IconCache = {}, IconPending = {}, IconLoading = {}}
+local Slide = {Version = "2.0.1", Windows = {}, IconCache = {}, IconPending = {}, IconLoading = {}}
 Slide.__index = Slide
 Slide.IconSources = {
     Material = "https://raw.githubusercontent.com/Skinny-yz/NullUI-Assets/main/icons/MaterialIcons.luau",
@@ -3346,6 +3346,305 @@ end
     window.Home = {Raw = home, Name = "Home"}
 end
 
+local function createExpandableModule(page, options)
+    local title = tostring(options.Name or options.Title or "Module")
+    local description = tostring(options.Description or "")
+    local flag = options.Flag or options.EnabledFlag
+    local columnsCount = options.Columns == 2 and 2 or 1
+    cardOrder += 1
+    local frame = createGlassCard(page, {
+        Parent = page.scroll,
+        LayoutOrder = cardOrder,
+        Size = UDim2.new(1, 0, 0, 0),
+        AutomaticSize = AUTO_Y,
+    }, 12)
+    local stackFrame = _SlideHelpers.create("Frame", {
+        Parent = frame,
+        Size = UDim2.new(1, 0, 0, 0),
+        AutomaticSize = AUTO_Y,
+        BackgroundTransparency = 1,
+    }, {_SlideHelpers.list(VERTICAL, 0)})
+    local header = _SlideHelpers.button({
+        Parent = stackFrame,
+        LayoutOrder = 1,
+        Size = UDim2.new(1, 0, 0, slideMobile and 70 or 64),
+        BackgroundColor3 = WHITE,
+        BackgroundTransparency = 1,
+        ClipsDescendants = true,
+    }, {_SlideHelpers.corner(12)})
+    local badge = _SlideHelpers.create("Frame", {
+        Parent = header,
+        Position = UDim2.fromOffset(14, slideMobile and 17 or 14),
+        Size = UDim2.fromOffset(36, 36),
+        BackgroundColor3 = WHITE,
+        BackgroundTransparency = 0.94,
+    }, {_SlideHelpers.corner(10)})
+    _SlideHelpers.lightStroke(badge, 0.86)
+    local icon, paintIcon = _SlideHelpers.makeIcon(options.Icon or "settings", badge, "SubText")
+    icon.Position = UDim2.fromOffset(10, 10)
+    local titleLine = _SlideHelpers.create("Frame", {
+        Parent = header,
+        Position = UDim2.fromOffset(62, 13),
+        Size = UDim2.new(1, -(62 + (flag and 196 or 50)), 0, 20),
+        BackgroundTransparency = 1,
+    }, {_SlideHelpers.list(HORIZONTAL, 6, {VerticalAlignment = Enum.VerticalAlignment.Center})})
+    _SlideHelpers.text({
+        Parent = titleLine,
+        LayoutOrder = 1,
+        Size = UDim2.fromScale(0, 1),
+        AutomaticSize = AUTO_X,
+        Text = title,
+        FontFace = Fonts.SemiBold,
+        TextSize = 15,
+    })
+    if type(options.Chip) == "string" and SlideBindings.CHIP_COLORS[options.Chip] then
+        createStatusChip(titleLine, options.Chip)
+    end
+    local descriptionLabel = _SlideHelpers.text({
+        Parent = header,
+        Position = UDim2.fromOffset(62, 34),
+        Size = UDim2.new(1, -(62 + (flag and 196 or 50)), 0, 16),
+        Text = description,
+        TextSize = 12,
+        TextColor3 = "SubText",
+        TextTruncate = Enum.TextTruncate.AtEnd,
+    })
+    local right = _SlideHelpers.create("Frame", {
+        Parent = header,
+        AnchorPoint = Vector2.new(1, 0.5),
+        Position = UDim2.new(1, -12, 0.5, 0),
+        Size = UDim2.fromOffset(0, 32),
+        AutomaticSize = AUTO_X,
+        BackgroundTransparency = 1,
+    }, {_SlideHelpers.list(HORIZONTAL, 8, {
+        HorizontalAlignment = Enum.HorizontalAlignment.Right,
+        VerticalAlignment = Enum.VerticalAlignment.Center,
+    })})
+    connect(right:GetPropertyChangedSignal("AbsoluteSize"), function()
+        local reserved = 62 + right.AbsoluteSize.X / math.max(SlideBindings.holderScale.Scale, 0.01) + 24
+        titleLine.Size = UDim2.new(1, -reserved, 0, 20)
+        descriptionLabel.Size = UDim2.new(1, -reserved, 0, 16)
+    end)
+    local divider = _SlideHelpers.create("Frame", {
+        Parent = stackFrame,
+        LayoutOrder = 2,
+        Size = UDim2.new(1, 0, 0, 1),
+        BackgroundColor3 = WHITE,
+        BackgroundTransparency = 1,
+    })
+    local clip = _SlideHelpers.create("Frame", {
+        Parent = stackFrame,
+        LayoutOrder = 3,
+        Size = UDim2.new(1, 0, 0, 0),
+        BackgroundTransparency = 1,
+        ClipsDescendants = true,
+    })
+    local body = _SlideHelpers.create("Frame", {
+        Parent = clip,
+        Size = UDim2.new(1, 0, 0, 0),
+        AutomaticSize = AUTO_Y,
+        BackgroundTransparency = 1,
+    }, {_SlideHelpers.pad(10, 12, 14, 12)})
+    local columns = {}
+    if columnsCount == 2 then
+        columns[1] = _SlideHelpers.create("Frame", {
+            Parent = body,
+            Size = UDim2.new(0.5, -6, 0, 0),
+            AutomaticSize = AUTO_Y,
+            BackgroundTransparency = 1,
+        }, {_SlideHelpers.list(VERTICAL, 10)})
+        columns[2] = _SlideHelpers.create("Frame", {
+            Parent = body,
+            Position = UDim2.new(0.5, 6, 0, 0),
+            Size = UDim2.new(0.5, -6, 0, 0),
+            AutomaticSize = AUTO_Y,
+            BackgroundTransparency = 1,
+        }, {_SlideHelpers.list(VERTICAL, 10)})
+    else
+        columns[1] = _SlideHelpers.create("Frame", {
+            Parent = body,
+            Size = UDim2.new(1, 0, 0, 0),
+            AutomaticSize = AUTO_Y,
+            BackgroundTransparency = 1,
+        }, {_SlideHelpers.list(VERTICAL, 10)})
+        columns[2] = columns[1]
+    end
+    if slideMobile and columns[2] ~= columns[1] then
+        SlideBindings.mobileColumnLayouts[#SlideBindings.mobileColumnLayouts + 1] = {
+            Container = body, Left = columns[1], Right = columns[2], Layout = nil,
+        }
+        if mobileLayoutUpdate then mobileLayoutUpdate(holder.Size.X.Offset) end
+    end
+    local module = {
+        frame = frame,
+        header = header,
+        clip = clip,
+        body = body,
+        columns = columns,
+        rows = {},
+        order = 0,
+        expanded = false,
+        userExpanded = false,
+        search = string.lower(title .. " " .. description),
+        enabled = false,
+    }
+    local gear = _SlideHelpers.button({
+        Parent = right,
+        LayoutOrder = 3,
+        Size = UDim2.fromOffset(32, 32),
+        BackgroundColor3 = WHITE,
+        BackgroundTransparency = 1,
+        ClipsDescendants = true,
+    }, {_SlideHelpers.corner(8)})
+    local gearIcon, paintGear = _SlideHelpers.makeIcon("gear", gear, "SubText")
+    gearIcon.AnchorPoint = Vector2.new(0.5, 0.5)
+    gearIcon.Position = UDim2.fromScale(0.5, 0.5)
+    connect(gear.MouseEnter, function()
+        _SlideHelpers.tween(gear, 0.2, {BackgroundTransparency = 0.92})
+    end)
+    connect(gear.MouseLeave, function()
+        _SlideHelpers.tween(gear, 0.2, {BackgroundTransparency = 1})
+    end)
+    if flag then
+        local enabledButton = _SlideHelpers.button({
+            Parent = right,
+            LayoutOrder = 2,
+            Size = UDim2.fromOffset(slideMobile and 52 or 42, slideMobile and 38 or 32),
+            BackgroundTransparency = 1,
+        })
+        local track = createToggleSwitch(enabledButton, flag, options.Default == true)
+        track.AnchorPoint = Vector2.new(0.5, 0.5)
+        track.Position = UDim2.fromScale(0.5, 0.5)
+        connect(enabledButton.MouseButton1Down, function() playButtonRipple(enabledButton) end)
+        connect(enabledButton.MouseButton1Click, function() toggleConfiguredFlag(flag, title) end)
+        Store:Subscribe(flag, function(value)
+            module.enabled = value == true
+            _SlideHelpers.tween(badge, 0.3, {
+                BackgroundColor3 = module.enabled and Theme.Accent or WHITE,
+                BackgroundTransparency = module.enabled and 0.84 or 0.94,
+            })
+            paintIcon(module.enabled and Theme.Accent or Theme.SubText, 0.3)
+        end)
+        module.enabled = Flags[flag] == true
+        if module.enabled then
+            badge.BackgroundColor3 = Theme.Accent
+            badge.BackgroundTransparency = 0.84
+            paintIcon(Theme.Accent, 0)
+        end
+        if options.Keybind == true then
+            local bindId = flag .. "_bind"
+            SlideBindings.bindIds[bindId] = true
+            SlideBindings.slidePreferences[bindId] = true
+            SlideBindings.slidePreferences[bindId .. "_mode"] = true
+            if not slideMobile then
+                createKeybindControl(right, {
+                    id = bindId,
+                    default = options.DefaultKey or "None",
+                    modes = true,
+                    mode = options.KeybindMode or "Toggle",
+                }).LayoutOrder = 1
+            else
+                Store:Register(bindId, options.DefaultKey or "None")
+                Store:Register(bindId .. "_mode", options.KeybindMode or "Toggle")
+            end
+            SlideBindings.toggleMeta[flag] = {module = title, bind = bindId}
+            table.insert(SlideBindings.moduleOrder, flag)
+        end
+    end
+    local function getModuleHeight()
+        local scale = math.max(SlideBindings.holderScale.Scale, 0.01)
+        local contentHeight = 0
+        for index, column in ipairs(columns) do
+            if index == 1 or column ~= columns[1] then
+                local height = column.AbsoluteSize.Y
+                local layout = column:FindFirstChildOfClass("UIListLayout")
+                if layout then height = math.max(height, layout.AbsoluteContentSize.Y) end
+                contentHeight = math.max(contentHeight, height)
+            end
+        end
+        return math.max(body.AbsoluteSize.Y / scale, contentHeight / scale + 24)
+    end
+    function module.setExpanded(expanded, fromUser)
+        expanded = expanded == true
+        if fromUser then
+            module.userExpanded = expanded
+            if expanded and options.SingleOpen ~= false then
+                local previous = page.openModule
+                page.openModule = module
+                if previous and previous ~= module then previous.setExpanded(false, true) end
+            elseif not expanded and page.openModule == module then
+                page.openModule = nil
+            end
+        end
+        if fromUser and type(options.OnExpanded) == "function" then
+            options.OnExpanded(expanded)
+        end
+        if module.expanded == expanded then return end
+        module.expanded = expanded
+        _SlideHelpers.tween(clip, 0.32, {Size = UDim2.new(1, 0, 0, expanded and getModuleHeight() or 0)})
+        if expanded then
+            body.Position = UDim2.fromOffset(0, -12)
+            _SlideHelpers.tween(body, 0.55, {Position = UDim2.fromOffset(0, 0)})
+        end
+        _SlideHelpers.tween(gearIcon, 0.5, {Rotation = expanded and 90 or 0})
+        paintGear(expanded and Theme.Accent or Theme.SubText, 0.3)
+        _SlideHelpers.tween(divider, 0.3, {BackgroundTransparency = expanded and 0.94 or 1})
+    end
+    function module.onSearch(matched, cleared)
+        if cleared then
+            module.setExpanded(module.userExpanded, false)
+        elseif matched then
+            module.setExpanded(true, false)
+        end
+    end
+    local function refreshHeight()
+        if not module.expanded then return end
+        local height = getModuleHeight()
+        if math.abs(clip.Size.Y.Offset - height) > 0.5 then
+            clip.Size = UDim2.new(1, 0, 0, height)
+        end
+    end
+    connect(body:GetPropertyChangedSignal("AbsoluteSize"), refreshHeight)
+    for index, column in ipairs(columns) do
+        if index == 1 or column ~= columns[1] then
+            connect(column:GetPropertyChangedSignal("AbsoluteSize"), refreshHeight)
+            local layout = column:FindFirstChildOfClass("UIListLayout")
+            if layout then connect(layout:GetPropertyChangedSignal("AbsoluteContentSize"), refreshHeight) end
+        end
+    end
+    connect(header.MouseButton1Down, function() playButtonRipple(header) end)
+    connect(header.MouseButton1Click, function() module.setExpanded(not module.expanded, true) end)
+    connect(gear.MouseButton1Down, function() playButtonRipple(gear) end)
+    connect(gear.MouseButton1Click, function() module.setExpanded(not module.expanded, true) end)
+    function module:section(titleText, column)
+        self.order += 1
+        local frame = _SlideHelpers.create("Frame", {
+            Parent = self.columns[column == 2 and 2 or 1],
+            LayoutOrder = self.order,
+            Size = UDim2.new(1, 0, 0, 0),
+            AutomaticSize = AUTO_Y,
+            BackgroundColor3 = WHITE,
+            BackgroundTransparency = 0.975,
+        }, {_SlideHelpers.corner(10), _SlideHelpers.pad(2, 2, 6, 2), _SlideHelpers.list(VERTICAL, 2)})
+        if titleText then
+            _SlideHelpers.text({
+                Parent = frame,
+                LayoutOrder = 0,
+                Size = UDim2.new(1, 0, 0, 26),
+                Text = string.upper(titleText),
+                FontFace = Fonts.Bold,
+                TextSize = 10,
+                TextColor3 = "Muted",
+                TextYAlignment = Enum.TextYAlignment.Bottom,
+            }, {_SlideHelpers.pad(0, 0, 4, 10)})
+        end
+        return setmetatable({body = frame, rows = self.rows, order = 0}, Card)
+    end
+    table.insert(page.cards, module)
+    if flag and options.Keybind == true and refreshKeybindPanel then refreshKeybindPanel() end
+    return module
+end
+
 local function completeWindow()
 local api = window
 local Tab = {}; Tab.__index = Tab
@@ -3557,26 +3856,91 @@ local function prepareControl(module, spec)
 end
 function Tab:CreateModule(spec)
     spec = controlOptions(spec, "Module")
-    local page = self.Raw
-    local container
-    if spec.Column == "Full" or spec.FullWidth then
-        container = page.scroll
-    else
-        if not self.Columns then
-            local left, right = page.columns()
-            self.Columns = {left, right}
-        end
-        self.NextColumn += 1
-        container = self.Columns[spec.Column == "Right" and 2 or spec.Column == "Left" and 1 or (self.NextColumn - 1) % 2 + 1]
+    local name = tostring(spec.Name or spec.Title or "Module")
+    local flag = spec.Flag or spec.EnabledFlag
+    if spec.Toggle == true and not flag then
+        flag = "module." .. sanitize(self.Name, "Tab") .. "." .. sanitize(name, "Module")
     end
-    local card = createCard(page, container, spec.Name or spec.Title or "Module", spec.Description)
-    local module = setmetatable({Window = self.Window, Tab = self, Raw = card, Name = spec.Name or spec.Title or "Module", Options = spec, Controls = {}}, Module)
+    if flag then
+        assert(type(flag) == "string" and flag ~= "", "Module Flag must be a string")
+        assert(not self.Window.Controls[flag], "Duplicate module flag: " .. flag)
+    end
+    local moduleOptions = {}
+    for key, value in pairs(spec) do moduleOptions[key] = value end
+    moduleOptions.Name = name
+    moduleOptions.Flag = flag
+    local expansionKey = "interface.module.expanded." .. sanitize(self.Name, "Tab") .. "." .. sanitize(name, "Module")
+    if spec.PersistExpanded ~= false then
+        moduleOptions.OnExpanded = function(expanded)
+            self.Window.ConfigValues[expansionKey] = expanded
+            self.Window:_scheduleSave()
+        end
+    end
+    local raw = createExpandableModule(self.Raw, moduleOptions)
+    local module = setmetatable({
+        Window = self.Window, Tab = self, Raw = raw, Name = name,
+        Options = spec, Controls = {}, ColumnCards = {}, Flag = flag,
+        Frame = raw.frame, Header = raw.header, Body = raw.body, Native = raw,
+    }, Module)
+    module.ColumnCards[1] = raw:section(spec.Section, 1)
+    if spec.Columns == 2 then module.ColumnCards[2] = raw:section(spec.RightSection, 2) end
+    module.RawCard = module.ColumnCards[1]
+    module.Raw = module.RawCard
+    function module:SetExpanded(expanded)
+        raw.setExpanded(expanded, true)
+    end
+    function module:IsExpanded()
+        return raw.expanded
+    end
+    function module:ToggleExpanded()
+        raw.setExpanded(not raw.expanded, true)
+    end
+    function module:SetEnabled(enabled)
+        assert(self.Flag, "This module has no header toggle; use Toggle = true or Flag")
+        return self.Window:SetFlag(self.Flag, enabled == true)
+    end
+    function module:GetEnabled()
+        return self.Flag and self.Window:GetFlag(self.Flag, false) or nil
+    end
+    function module:SetKeybind(key, mode)
+        assert(self.Flag and spec.Keybind == true, "Header keybind is not enabled for this module")
+        return self.Window:SetKeybind(self.Flag, key, mode)
+    end
+    function module:GetKeybind()
+        if not self.Flag or spec.Keybind ~= true then return nil end
+        return self.Window:GetFlag(self.Flag .. "_bind", "None"), self.Window:GetFlag(self.Flag .. "_bind_mode", "Toggle")
+    end
+    function module:_cardFor(controlSpec)
+        local which = (controlSpec.Column == "Right" or controlSpec.Column == 2) and 2 or 1
+        return self.ColumnCards[which] or self.ColumnCards[1]
+    end
+    function module:AddSection(title, column)
+        local which = (column == "Right" or column == 2) and 2 or 1
+        local card = raw:section(title, which)
+        self.ColumnCards[which] = card
+        if which == 1 then self.Raw = card end
+        return card
+    end
+    if flag then
+        local control = {Flag = flag, Name = name, Type = "Toggle", Window = self.Window, Module = module, Instance = raw.frame}
+        function control:Get() return self.Window:GetFlag(self.Flag, false) end
+        function control:Set(value) return self.Window:SetFlag(self.Flag, value) end
+        self.Window.Controls[flag] = control
+        self.Window:OnChanged(flag, function(value)
+            if type(spec.Callback) == "function" then spec.Callback(value) end
+        end)
+        if spec.FireOnInit and type(spec.Callback) == "function" then spec.Callback(self.Window:GetFlag(flag, false)) end
+    end
     table.insert(self.Modules, module)
     table.insert(self.Window.Modules, module)
-    if spec.Icon then
-        local label = card.frame:FindFirstChildWhichIsA("TextLabel", true)
-        if label then label.Position = UDim2.fromOffset(42, 0) end
-        _SlideHelpers.makeIcon(spec.Icon, card.frame, "Accent").Position = UDim2.fromOffset(16, 15)
+    local initiallyExpanded = spec.DefaultExpanded == true
+    if spec.PersistExpanded ~= false and type(self.Window.ConfigValues[expansionKey]) == "boolean" then
+        initiallyExpanded = self.Window.ConfigValues[expansionKey]
+    end
+    if initiallyExpanded then
+        uiDefer(function()
+            if raw.frame.Parent and not self.Window.Destroyed then module:SetExpanded(true) end
+        end)
     end
     return module
 end
@@ -3586,8 +3950,9 @@ function Module:_bindControl(spec, kind, nativeMethod, payload)
     payload = payload or {}
     payload.id, payload.name, payload.desc = flag, name, spec.Description
     payload.default = spec.Default
-    nativeMethod(self.Raw, payload)
-    local row = self.Raw.rows[#self.Raw.rows]
+    local nativeCard = self:_cardFor(spec)
+    nativeMethod(nativeCard, payload)
+    local row = nativeCard.rows[#nativeCard.rows]
     local control = {Window = self.Window, Module = self, Flag = flag, Name = name, Type = kind, Instance = row and row.frame}
     function control:Get() return self.Window:GetFlag(self.Flag) end
     function control:Set(value) return self.Window:SetFlag(self.Flag, value) end
@@ -3660,9 +4025,9 @@ end
 function Module:Keybind(spec)
     spec = controlOptions(spec, "Keybind")
     local name, flag = prepareControl(self, spec)
-    local before = #self.Raw.rows
-    self.Raw:keybind({id = flag, name = name, desc = spec.Description, default = spec.Default or "None", mode = spec.Mode, keyboardOnly = spec.KeyboardOnly == true})
-    local row = self.Raw.rows[#self.Raw.rows]
+    local nativeCard = self:_cardFor(spec)
+    nativeCard:keybind({id = flag, name = name, desc = spec.Description, default = spec.Default or "None", mode = spec.Mode, keyboardOnly = spec.KeyboardOnly == true})
+    local row = nativeCard.rows[#nativeCard.rows]
     local control = {Window = self.Window, Flag = flag, Name = name, Instance = row and row.frame, Type = "Keybind"}
     function control:Get() return self.Window:GetFlag(self.Flag) end
     function control:Set(value) return self.Window:SetFlag(self.Flag, value) end
@@ -3674,12 +4039,13 @@ end
 function Module:Button(spec)
     spec = controlOptions(spec, "Button")
     local callback = spec.Callback or function() end
-    self.Raw:buttons({{name = spec.Name or spec.Title or "Action", style = spec.Style, callback = callback, disabled = spec.Disabled}})
-    return self.Raw.rows[#self.Raw.rows]
+    local nativeCard = self:_cardFor(spec)
+    nativeCard:buttons({{name = spec.Name or spec.Title or "Action", style = spec.Style, callback = callback, disabled = spec.Disabled}})
+    return nativeCard.rows[#nativeCard.rows]
 end
 function Module:Paragraph(spec)
     spec = controlOptions(spec, "Paragraph")
-    local value = self.Raw:custom(spec.Height or 55)
+    local value = self:_cardFor(spec):custom(spec.Height or 55)
     _SlideHelpers.text({Parent = value, Size = UDim2.new(1, -15, 0, 22), Text = spec.Name or "", FontFace = Fonts.SemiBold, TextSize = 14})
     _SlideHelpers.text({Parent = value, Position = UDim2.fromOffset(0, 22), Size = UDim2.new(1, -12, 1, -23), Text = spec.Content or spec.Description or "", TextSize = 12, TextColor3 = "SubText", TextWrapped = true})
     return value
@@ -3798,13 +4164,14 @@ connect(searchBox:GetPropertyChangedSignal("Text"), function()
     if not active then return end
     local visible = 0
     for _, card in ipairs(active.cards) do
-        local match = text == "" or false
+        local match = text == "" or type(card.search) == "string" and card.search:find(text, 1, true) ~= nil
         if not match then
-            for _, row in ipairs(card.rows) do
-                if row.search:find(text, 1, true) then match = true; break end
+            for _, row in ipairs(card.rows or {}) do
+                if row.search and row.search:find(text, 1, true) then match = true; break end
             end
         end
         card.frame.Visible = match
+        if type(card.onSearch) == "function" then card.onSearch(match, text == "") end
         if match then visible += 1 end
     end
     active.noResults.Visible = text ~= "" and visible == 0
