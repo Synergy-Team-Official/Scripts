@@ -2279,11 +2279,20 @@ local function placeNavigationIndicator(page, instant)
         _SlideHelpers.tween(navPill, 0.5, { Position = target })
     end
 end
+local function refreshPageModuleHeights(page)
+    if not page or type(page.cards) ~= "table" then return end
+    for _, card in ipairs(page.cards) do
+        if type(card.RefreshHeight) == "function" then
+            card.RefreshHeight()
+        end
+    end
+end
 local function setActiveNavigationPage(page)
     if not page then return end
     if currentPage == page then
         page.setActive(true)
         placeNavigationIndicator(page, true)
+        refreshPageModuleHeights(page)
         return
     end
     closePopup()
@@ -2315,6 +2324,7 @@ local function setActiveNavigationPage(page)
         end
     end
     page.scroll.Visible = true
+    refreshPageModuleHeights(page)
     page.scroll.CanvasPosition = Vector2.zero
     page.scroll.Position = UDim2.fromOffset(0, 22)
     _SlideHelpers.tween(page.scroll, 0.6, { Position = UDim2.fromOffset(0, 0) })
@@ -3873,6 +3883,7 @@ local function createExpandableModule(page, options)
         end
         return math.max(body.AbsoluteSize.Y / scale, contentHeight / scale + 24)
     end
+    local scheduleHeightRefresh
     function module.setExpanded(expanded, fromUser)
         expanded = expanded == true
         if fromUser then
@@ -3894,6 +3905,7 @@ local function createExpandableModule(page, options)
         if expanded then
             body.Position = UDim2.fromOffset(0, -12)
             _SlideHelpers.tween(body, 0.55, {Position = UDim2.fromOffset(0, 0)})
+            if scheduleHeightRefresh then scheduleHeightRefresh() end
         end
         _SlideHelpers.tween(gearIcon, 0.5, {Rotation = expanded and 90 or 0})
         paintGear(expanded and Theme.Accent or Theme.SubText, 0.3)
@@ -3907,18 +3919,32 @@ local function createExpandableModule(page, options)
         end
     end
     local function refreshHeight()
-        if not module.expanded then return end
+        if not module.expanded or not clip.Parent then return end
         local height = getModuleHeight()
         if math.abs(clip.Size.Y.Offset - height) > 0.5 then
             clip.Size = UDim2.new(1, 0, 0, height)
         end
     end
-    connect(body:GetPropertyChangedSignal("AbsoluteSize"), refreshHeight)
+    local heightRefreshQueued = false
+    scheduleHeightRefresh = function()
+        if not module.expanded or heightRefreshQueued then return end
+        heightRefreshQueued = true
+        uiSpawn(function()
+            RunService.RenderStepped:Wait()
+            RunService.RenderStepped:Wait()
+            heightRefreshQueued = false
+            refreshHeight()
+        end)
+    end
+    module.RefreshHeight = scheduleHeightRefresh
+    connect(body:GetPropertyChangedSignal("AbsoluteSize"), scheduleHeightRefresh)
+    connect(body.DescendantAdded, scheduleHeightRefresh)
+    connect(body.DescendantRemoving, scheduleHeightRefresh)
     for index, column in ipairs(columns) do
         if index == 1 or column ~= columns[1] then
-            connect(column:GetPropertyChangedSignal("AbsoluteSize"), refreshHeight)
+            connect(column:GetPropertyChangedSignal("AbsoluteSize"), scheduleHeightRefresh)
             local layout = column:FindFirstChildOfClass("UIListLayout")
-            if layout then connect(layout:GetPropertyChangedSignal("AbsoluteContentSize"), refreshHeight) end
+            if layout then connect(layout:GetPropertyChangedSignal("AbsoluteContentSize"), scheduleHeightRefresh) end
         end
     end
     connect(header.MouseButton1Down, function() playButtonRipple(header) end)
