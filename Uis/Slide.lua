@@ -6,7 +6,8 @@ local HttpService = game:GetService("HttpService")
 local LocalPlayer = Players.LocalPlayer or Players.PlayerAdded:Wait()
 local IsMobile = UserInputService.TouchEnabled and not UserInputService.MouseEnabled
 
-local Slide = {Version = "2.0.1", Windows = {}, IconCache = {}, IconPending = {}, IconLoading = {}}
+local Slide = {Version = "2.1.0", Windows = {}, IconCache = {}, IconPending = {}, IconLoading = {},
+    Locales = {}, Language = "en", Localized = setmetatable({}, {__mode = "k"})}
 Slide.__index = Slide
 Slide.IconSources = {
     Material = "https://raw.githubusercontent.com/Skinny-yz/NullUI-Assets/main/icons/MaterialIcons.luau",
@@ -21,6 +22,55 @@ local function normalizeAsset(value)
     value = tostring(value)
     if value:match("^%d+$") then return "rbxassetid://" .. value end
     return value
+end
+local function translatedValue(key, fallback)
+    if type(key) ~= "string" or key == "" then return tostring(fallback or "") end
+    local current = Slide.Locales[Slide.Language]
+    local english = Slide.Locales.en
+    local value = (current and current[key]) or (english and english[key])
+    return type(value) == "string" and value or tostring(fallback or key)
+end
+function Slide:RegisterLocale(language, dictionary)
+    assert(type(language) == "string" and type(dictionary) == "table", "RegisterLocale expects language and dictionary")
+    self.Locales[language:lower()] = dictionary
+    if language:lower() == self.Language then self:SetLanguage(self.Language, true) end
+    return true
+end
+function Slide:Translate(key, ...)
+    local value = translatedValue(key)
+    if select("#", ...) > 0 then
+        local ok, formatted = pcall(string.format, value, ...)
+        if ok then return formatted end
+    end
+    return value
+end
+function Slide:Localize(instance, key, property, fallback)
+    assert(typeof(instance) == "Instance", "Localize expects an Instance")
+    property = property or "Text"
+    self.Localized[instance] = self.Localized[instance] or {}
+    self.Localized[instance][property] = {Key = key, Fallback = fallback}
+    local value = translatedValue(key, fallback)
+    pcall(function() instance[property] = value end)
+    return instance
+end
+function Slide:SetLanguage(language, refresh)
+    local code = type(language) == "string" and language:lower() or "en"
+    if code ~= "en" and not self.Locales[code] then return false end
+    if self.Language == code and not refresh then return true end
+    self.Language = code
+    for instance, properties in pairs(self.Localized) do
+        if instance.Parent then
+            for property, binding in pairs(properties) do
+                pcall(function() instance[property] = translatedValue(binding.Key, binding.Fallback) end)
+            end
+        else
+            self.Localized[instance] = nil
+        end
+    end
+    for _, window in pairs(self.Windows) do
+        if not window.Destroyed and type(window.RefreshLocale) == "function" then window:RefreshLocale() end
+    end
+    return true
 end
 local function environment()
     if type(getgenv) == "function" then
@@ -147,6 +197,48 @@ local Tab = {}
 Tab.__index = Tab
 local Module = {}
 Module.__index = Module
+function Window:_runDestroyCallbacks()
+    if self.DestroyCallbacksExecuted then return end
+    self.DestroyCallbacksExecuted = true
+    for _, callback in ipairs(self.DestroyCallbacks or {}) do pcall(callback) end
+    table.clear(self.DestroyCallbacks or {})
+    table.clear(self.LocaleCallbacks or {})
+end
+function Window:OnDestroy(callback)
+    assert(type(callback) == "function", "OnDestroy requires a function")
+    if self.Destroyed or self.DestroyCallbacksExecuted then pcall(callback) return function() end end
+    if not self.DestroyCallbacks then self.DestroyCallbacks = {} end
+    table.insert(self.DestroyCallbacks, callback)
+    return function()
+        local i = table.find(self.DestroyCallbacks, callback)
+        if i then table.remove(self.DestroyCallbacks, i) end
+    end
+end
+Window.OnStop = Window.OnDestroy
+function Window:TrackConnection(connection)
+    assert(self.Resources and type(self.Resources.Track) == "function", "Window runtime not initialized")
+    return self.Resources:Track(connection)
+end
+function Window:TrackInstance(instance)
+    assert(self.Resources and self.Resources.Instances, "Window runtime not initialized")
+    if typeof(instance) == "Instance" then self.Resources.Instances[instance] = true end
+    return instance
+end
+function Window:Translate(key, ...) return Slide:Translate(key, ...) end
+function Window:RegisterLocale(code, dictionary) return Slide:RegisterLocale(code, dictionary) end
+function Window:SetLanguage(code) return Slide:SetLanguage(code) end
+function Window:Localize(instance, key, property, fallback) return Slide:Localize(instance, key, property, fallback) end
+function Window:OnLocaleChanged(callback)
+    self.LocaleCallbacks = self.LocaleCallbacks or {}
+    table.insert(self.LocaleCallbacks, callback)
+    return function()
+        local i = table.find(self.LocaleCallbacks, callback)
+        if i then table.remove(self.LocaleCallbacks, i) end
+    end
+end
+function Window:RefreshLocale()
+    for _, callback in ipairs(table.clone(self.LocaleCallbacks or {})) do pcall(callback, Slide.Language) end
+end
 function Window:SaveConfig()
     if self.Destroyed or not self.Options.AutoSave then return false end
     local write = executorFunction("writefile")
@@ -174,8 +266,7 @@ function Window:LoadConfig()
     local result = {}
     for key, value in pairs(flags) do
         if type(key) == "string" then
-            local id = self.Options.Migrations[key] or key
-            if id ~= "interface.window.position" then result[id] = decode(value) end
+            if key ~= "interface.window.position" then result[key] = decode(value) end
         end
     end
     self.ConfigValues = result
@@ -800,6 +891,9 @@ local slideMobileToggle
 SlideBindings.toggleMeta = {}
 SlideBindings.moduleOrder = {}
 SlideBindings.bindIds = {}
+SlideBindings.independentKeys = {}
+SlideBindings.independentOrder = {}
+SlideBindings.independentHeld = {}
 SlideBindings.KeybindManager = {Capture = nil}
 function SlideBindings.KeybindManager:Begin(callback)
     if self.Capture then return false end
@@ -853,14 +947,15 @@ local function areFlagValuesEqual(a, b)
     for key, value in pairs(b) do if a[key] ~= value then return false end end
     return true
 end
-local Store = {Values = {}, Defaults = {}, Subscribers = {}, All = {}, Bindings = {}, Preferences = {}}
+local Store = {Values = {}, Defaults = {}, Subscribers = {}, All = {}, Bindings = {}, Preferences = {}, Multi = {}}
 local Flags = Store.Values
-function Store:Subscribe(id, callback)
+function Store:Subscribe(id, callback, renderer)
     local listeners = self.Subscribers[id]
     if not listeners then listeners = {}; self.Subscribers[id] = listeners end
-    listeners[#listeners + 1] = callback
+    local entry = {Callback = callback, Renderer = renderer == true}
+    listeners[#listeners + 1] = entry
     return function()
-        local index = table.find(listeners, callback)
+        local index = table.find(listeners, entry)
         if index then table.remove(listeners, index) end
     end
 end
@@ -871,15 +966,32 @@ function Store:SubscribeAll(callback)
         if index then table.remove(self.All, index) end
     end
 end
-function Store:Publish(id, value, force)
+local function normalizeMulti(value)
+    local result = {}
+    if type(value) ~= "table" then return result end
+    for key, selected in pairs(value) do
+        if type(key) == "number" then
+            local item = type(selected) == "table" and (selected.Value or selected.Name or selected.Label) or selected
+            if item ~= nil then result[tostring(item)] = true end
+        elseif selected == true then
+            result[tostring(key)] = true
+        elseif selected ~= false and selected ~= nil and type(selected) == "string" then
+            result[selected] = true
+        end
+    end
+    return result
+end
+function Store:Publish(id, value, force, info)
+    if self.Multi[id] then value = normalizeMulti(value) end
     if not force and areFlagValuesEqual(self.Values[id], value) then return false end
     self.Values[id] = type(value) == "table" and table.clone(value) or value
-    for _, callback in ipairs(table.clone(self.Subscribers[id] or {})) do
-        callback(self.Values[id], false)
+    info = info or {Flag = id, Source = "code"}
+    for _, listener in ipairs(table.clone(self.Subscribers[id] or {})) do
+        if listener.Renderer or not info.Silent then
+            listener.Callback(self.Values[id], listener.Renderer and info.Source == "init", info)
+        end
     end
-    for _, callback in ipairs(table.clone(self.All)) do
-        callback(id, self.Values[id])
-    end
+    for _, callback in ipairs(table.clone(self.All)) do callback(id, self.Values[id], info) end
     return true
 end
 local function loadPreference(id, default)
@@ -903,6 +1015,10 @@ _SlideHelpers.loadSlidePreference = loadPreference
 function Store:Register(id, default, renderer)
     if self.Defaults[id] == nil then self.Defaults[id] = default end
     if self.Values[id] == nil then self.Values[id] = loadPreference(id, default) end
+    if SlideBindings.independentKeys[id] and type(self.Values[id]) == "string" and not isValidKeybindInput(self.Values[id]) then
+        self.Values[id] = default
+    end
+    if self.Multi[id] then self.Values[id] = normalizeMulti(self.Values[id]) end
     if not self.Preferences[id] then
         local flag = "interface.slide." .. id
         self.Preferences[id] = flag
@@ -920,7 +1036,7 @@ function Store:Register(id, default, renderer)
         native.Config.ByFlag[flag].Waiting = false
     end
     if type(renderer) == "function" then
-        self:Subscribe(id, renderer)
+        self:Subscribe(id, renderer, true)
         renderer(self.Values[id], true)
     end
 end
@@ -936,35 +1052,42 @@ function Store:Bind(id, getter, setter, flags)
     end
     refresh()
 end
-function Store:Set(id, value)
+function Store:Set(id, value, options)
     if type(id) ~= "string" then return false end
-    if SlideBindings.bindIds[id] or id == "ui_menu_key" then
+    if type(options) == "boolean" then options = {Silent = options} end
+    options = options or {}
+    if self.Multi[id] then value = normalizeMulti(value) end
+    local info = {Flag = id, Source = options.Source or "code", Silent = options.Silent == true}
+    if SlideBindings.bindIds[id] or SlideBindings.independentKeys[id] or id == "ui_menu_key" then
         value = normalizeKeybindInput(value)
         if not isValidKeybindInput(value) then return false end
         if id == "ui_menu_key" and not isValidMenuKeybind(value) then return false end
-        if SlideBindings.bindIds[id] and value ~= "None" and value == self.Values.ui_menu_key then return false end
+        if (SlideBindings.bindIds[id] or SlideBindings.independentKeys[id]) and value ~= "None" and value == self.Values.ui_menu_key then return false end
     end
     local binding = self.Bindings[id]
     if binding then
         local accepted = binding.Set(value)
         local current = binding.Get()
-        if current ~= nil then self:Publish(id, current) end
+        if current ~= nil then self:Publish(id, current, nil, info) end
         if accepted == false then return areFlagValuesEqual(current, value) end
         return true
     end
     if areFlagValuesEqual(self.Values[id], value) then return true end
-    if (SlideBindings.bindIds[id] or id == "ui_menu_key") and value ~= "None" then
+    if (SlideBindings.bindIds[id] or SlideBindings.independentKeys[id] or id == "ui_menu_key") and value ~= "None" then
         for other in pairs(SlideBindings.bindIds) do
-            if other ~= id and self.Values[other] == value then self:Set(other, "None") end
+            if other ~= id and self.Values[other] == value then self:Set(other, "None", {Source = "code"}) end
+        end
+        for other in pairs(SlideBindings.independentKeys) do
+            if other ~= id and self.Values[other] == value then self:Set(other, "None", {Source = "code"}) end
         end
     end
-    self:Publish(id, value)
+    self:Publish(id, value, options.Force, info)
     local flag = self.Preferences[id]
-    if flag then native.Config:Changed(flag, false) end
+    if flag and options.Save ~= false then native.Config:Changed(flag, false) end
     return true
 end
 _SlideHelpers.registerControl = function(id, default, renderer) Store:Register(id, default, renderer) end
-_SlideHelpers.setFlag = function(id, value) return Store:Set(id, value) end
+_SlideHelpers.setFlag = function(id, value) return Store:Set(id, value, {Source = "user"}) end
 SlideBindings.MOUSE_NAMES = {
     [Enum.UserInputType.MouseButton1] = "MB1",
     [Enum.UserInputType.MouseButton2] = "MB2",
@@ -1353,7 +1476,7 @@ local function setHolding(id, holding)
     SlideBindings.heldKeys[id] = holding or nil
     local old = native.Config.SuppressSave
     native.Config.SuppressSave = true
-    local applied = Store:Set(id, holding)
+    local applied = Store:Set(id, holding, {Source = "keybind", Save = false})
     native.Config.SuppressSave = old
     if refreshKeybindPanel then refreshKeybindPanel() end
     return applied
@@ -1587,6 +1710,10 @@ local titleRow = _SlideHelpers.create("Frame", {
     BackgroundTransparency = 1,
 }, { _SlideHelpers.list(HORIZONTAL, 8, { VerticalAlignment = Enum.VerticalAlignment.Center }) })
 _SlideHelpers.text({ Parent = titleRow, LayoutOrder = 1, Size = UDim2.fromScale(0, 1), AutomaticSize = AUTO_X, Text = window.Options.Title, FontFace = Fonts.Bold, TextSize = 17 })
+if type(window.Options.Subtitle) == "string" and window.Options.Subtitle ~= "" then
+    _SlideHelpers.text({Parent = titleRow, LayoutOrder = 2, Size = UDim2.fromScale(0, 1), AutomaticSize = AUTO_X,
+        Text = window.Options.Subtitle, TextColor3 = "SubText", TextSize = 11})
+end
 local rightGroup = _SlideHelpers.create("Frame", {
     Parent = header,
     AnchorPoint = Vector2.new(1, 0.5),
@@ -2220,7 +2347,7 @@ local function createGlassCard(page, props, radius)
     createDimmedOverlay(page, frame, radius)
     return frame
 end
-local function createPage(name, iconName, crumb, description, sideWidth)
+local function createPage(name, iconName, crumb, description, sideWidth, keys)
     navOrder += 1
     local itemY = navY
     navY += (slideMobile and 42 or 38) + NAV_GAP
@@ -2262,9 +2389,14 @@ local function createPage(name, iconName, crumb, description, sideWidth)
         Visible = false,
     }, { _SlideHelpers.pad(22, 22, 24, 4) })
     local head = _SlideHelpers.create("Frame", { Parent = scroll, LayoutOrder = 1, Size = UDim2.new(1, 0, 0, 58), BackgroundTransparency = 1 })
-    _SlideHelpers.text({ Parent = head, Size = UDim2.new(1, 0, 0, 14), Text = crumb, FontFace = Fonts.Bold, TextSize = 11, TextColor3 = "Muted" })
-    _SlideHelpers.text({ Parent = head, Position = UDim2.fromOffset(0, 16), Size = UDim2.new(1, 0, 0, 26), Text = name, FontFace = Fonts.Bold, TextSize = 24 })
-    _SlideHelpers.text({ Parent = head, Position = UDim2.fromOffset(0, 42), Size = UDim2.new(1, 0, 0, 16), Text = description, TextSize = 13, TextColor3 = "SubText" })
+    local crumbText = _SlideHelpers.text({ Parent = head, Size = UDim2.new(1, 0, 0, 14), Text = crumb, FontFace = Fonts.Bold, TextSize = 11, TextColor3 = "Muted" })
+    local pageTitle = _SlideHelpers.text({ Parent = head, Position = UDim2.fromOffset(0, 16), Size = UDim2.new(1, 0, 0, 26), Text = name, FontFace = Fonts.Bold, TextSize = 24 })
+    local pageDescription = _SlideHelpers.text({ Parent = head, Position = UDim2.fromOffset(0, 42), Size = UDim2.new(1, 0, 0, 16), Text = description, TextSize = 13, TextColor3 = "SubText" })
+    if keys then
+        if keys.NameKey then Slide:Localize(navLabel, keys.NameKey, "Text", name); Slide:Localize(pageTitle, keys.NameKey, "Text", name) end
+        if keys.BreadcrumbKey then Slide:Localize(crumbText, keys.BreadcrumbKey, "Text", crumb) end
+        if keys.DescriptionKey then Slide:Localize(pageDescription, keys.DescriptionKey, "Text", description) end
+    end
     local noResults = _SlideHelpers.text({
         Parent = scroll,
         LayoutOrder = 1000000,
@@ -2653,7 +2785,14 @@ function Card:slider(o)
     end)
 end
 local function getDropdownOptionValue(option)
-    if type(option) == "table" then return tostring(option.Value or option.Name or option.Id or "") end
+    if type(option) == "table" then return tostring(option.Value or option.Id or option.Name or option.Label or "") end
+    return tostring(option)
+end
+local function getDropdownOptionLabel(option)
+    if type(option) == "table" then
+        if option.LabelKey then return translatedValue(option.LabelKey, option.Label or option.Name or getDropdownOptionValue(option)) end
+        return tostring(option.Label or option.Text or option.Name or getDropdownOptionValue(option))
+    end
     return tostring(option)
 end
 local function resolveDropdownOptionPlayer(value)
@@ -2681,10 +2820,17 @@ function Card:select(o)
     local chevron = _SlideHelpers.makeIcon("chevron", box, "SubText")
     chevron.Position = UDim2.new(1, -24, 0.5, -8)
     local function choices()
-        local ok, values = true, type(o.options) == "function" and o.options() or o.options
+        local ok, values = pcall(function() return type(o.options) == "function" and o.options() or o.options end)
         return ok and type(values) == "table" and values or {}
     end
-    _SlideHelpers.registerControl(o.id, o.default or (o.multiple and {} or "None"), function(value)
+    local function displayValue(value)
+        for _, option in ipairs(choices()) do
+            if getDropdownOptionValue(option) == tostring(value) then return getDropdownOptionLabel(option) end
+        end
+        return tostring(value or "None")
+    end
+    local rebuildOpenPopup
+    local function refreshCaption(value)
         if o.multiple then
             local count = 0
             for _, enabled in pairs(type(value) == "table" and value or {}) do
@@ -2692,10 +2838,10 @@ function Card:select(o)
             end
             caption.Text = count == 0 and "None" or tostring(count) .. " selected"
         else
-            caption.Text = tostring(value or "None")
+            caption.Text = displayValue(value)
         end
         if selectedFace then
-            local playerValue = nil
+            local playerValue
             if o.multiple and type(value) == "table" then
                 for username, enabled in pairs(value) do
                     if enabled then playerValue = resolveDropdownOptionPlayer(username) break end
@@ -2708,7 +2854,14 @@ function Card:select(o)
                 selectedFace.Image = "rbxthumb://type=AvatarHeadShot&id=" .. playerValue.UserId .. "&w=150&h=150"
             end
         end
-        if type(o.onChanged) == "function" then o.onChanged(value) end
+    end
+    _SlideHelpers.registerControl(o.id, o.default or (o.multiple and {} or "None"), function(value)
+        refreshCaption(value)
+    end)
+    window:OnLocaleChanged(function()
+        if not box.Parent then return end
+        refreshCaption(Flags[o.id])
+        if rebuildOpenPopup then rebuildOpenPopup() end
     end)
     connect(box.Activated, function()
         local popupWidth = o.playerSelect and 288 or 232
@@ -2716,6 +2869,7 @@ function Card:select(o)
         openPopup(box, popupWidth, popupHeight, function(popup)
             local destroyed = false
             local popupConnections = {}
+            local rowConnections = {}
             local search = _SlideHelpers.create("TextBox", {
                 Parent = popup, Position = UDim2.fromOffset(8, 7), Size = UDim2.new(1, -16, 0, 30),
                 BackgroundColor3 = "Tint", BackgroundTransparency = 0.08,
@@ -2731,6 +2885,10 @@ function Card:select(o)
             }, {_SlideHelpers.pad(2), _SlideHelpers.list(VERTICAL, 3)})
             local function rebuild()
                 if destroyed or not popup.Parent then return end
+                for _, connection in ipairs(rowConnections) do
+                    if connection then connection:Disconnect(); RuntimeResourceManager.Root.Connections[connection] = nil end
+                end
+                table.clear(rowConnections)
                 for _, object in ipairs(scrolling:GetChildren()) do
                     if object:IsA("GuiObject") then object:Destroy() end
                 end
@@ -2738,9 +2896,10 @@ function Card:select(o)
                 local matches = 0
                 for _, option in ipairs(choices()) do
                     local name = getDropdownOptionValue(option)
+                    local label = getDropdownOptionLabel(option)
                     local player = o.playerSelect and resolveDropdownOptionPlayer(name) or nil
                     local nickname = player and player.DisplayName or ""
-                    if query == "" or name:lower():find(query, 1, true) or nickname:lower():find(query, 1, true) then
+                    if query == "" or name:lower():find(query, 1, true) or label:lower():find(query, 1, true) or nickname:lower():find(query, 1, true) then
                         matches += 1
                         local current = Flags[o.id]
                         local checked = o.multiple and type(current) == "table" and current[name] == true or (not o.multiple and current == name)
@@ -2756,7 +2915,7 @@ function Card:select(o)
                         local indent = player and 46 or 10
                         _SlideHelpers.text({Parent = tile, Position = UDim2.fromOffset(indent, o.playerSelect and 3 or 0),
                             Size = UDim2.new(1, -indent - 28, 0, o.playerSelect and 20 or 32),
-                            Text = player and nickname or name, FontFace = Fonts.Medium, TextSize = 12,
+                            Text = player and nickname or label, FontFace = Fonts.Medium, TextSize = 12,
                             TextColor3 = checked and "Accent" or "Text", TextTruncate = Enum.TextTruncate.AtEnd})
                         if player then
                             _SlideHelpers.text({Parent = tile, Position = UDim2.fromOffset(indent, 21),
@@ -2768,7 +2927,7 @@ function Card:select(o)
                                 Size = UDim2.fromOffset(18, tile.Size.Y.Offset), Text = "✓",
                                 TextColor3 = "Accent", TextSize = 15, TextXAlignment = RIGHT})
                         end
-                        connect(tile.Activated, function()
+                        local tileConnection = connect(tile.Activated, function()
                             if o.multiple then
                                 local nextValue = table.clone(type(Flags[o.id]) == "table" and Flags[o.id] or {})
                                 nextValue[name] = checked and nil or true
@@ -2777,6 +2936,7 @@ function Card:select(o)
                                 if _SlideHelpers.setFlag(o.id, name) then closePopup() end
                             end
                         end)
+                        rowConnections[#rowConnections + 1] = tileConnection
                     end
                 end
                 if matches == 0 then
@@ -2784,6 +2944,7 @@ function Card:select(o)
                         Text = "No matching options", TextColor3 = "Muted", TextSize = 12})
                 end
             end
+            rebuildOpenPopup = rebuild
             popupConnections[#popupConnections + 1] = connect(search:GetPropertyChangedSignal("Text"), rebuild)
             if o.playerSelect then
                 popupConnections[#popupConnections + 1] = connect(Players.PlayerAdded, rebuild)
@@ -2793,13 +2954,30 @@ function Card:select(o)
             end
             connect(popup.Destroying, function()
                 destroyed = true
-                for _, connection in ipairs(popupConnections) do connection:Disconnect() end
+                if rebuildOpenPopup == rebuild then rebuildOpenPopup = nil end
+                for _, connection in ipairs(rowConnections) do
+                    if connection then connection:Disconnect(); RuntimeResourceManager.Root.Connections[connection] = nil end
+                end
+                for _, connection in ipairs(popupConnections) do
+                    if connection then connection:Disconnect(); RuntimeResourceManager.Root.Connections[connection] = nil end
+                end
                 _SlideHelpers.tween(chevron, 0.2, {Rotation = 0})
             end)
             _SlideHelpers.tween(chevron, 0.2, {Rotation = 180})
             rebuild()
         end)
     end)
+    return {
+        SetOptions = function(options)
+            o.options = options or {}
+            refreshCaption(Flags[o.id])
+            if rebuildOpenPopup then rebuildOpenPopup() end
+        end,
+        Refresh = function()
+            refreshCaption(Flags[o.id])
+            if rebuildOpenPopup then rebuildOpenPopup() end
+        end,
+    }
 end
 function Card:dropdown(o)
     o.multiple = false
@@ -2817,9 +2995,10 @@ function Card:textInput(o)
         BackgroundColor3 = WHITE, BackgroundTransparency = 0.94,
         FontFace = Fonts.Medium, TextSize = 12, TextColor3 = "Text",
         TextTruncate = Enum.TextTruncate.AtEnd, ClearTextOnFocus = false,
-        PlaceholderText = "Enter value", TextXAlignment = LEFT,
+        PlaceholderText = o.placeholder or "Enter value", TextXAlignment = LEFT,
     }, {_SlideHelpers.corner(8), _SlideHelpers.pad(0, 7, 0, 7)})
     _SlideHelpers.lightStroke(field, 0.86)
+    if o.placeholderKey then Slide:Localize(field, o.placeholderKey, "PlaceholderText", o.placeholder or "Enter value") end
     layoutWideControl(row, title, description, field, row.Size.Y.Offset, slideMobile and 156 or 136)
     _SlideHelpers.registerControl(o.id, o.default or "", function(value)
         if not field:IsFocused() then field.Text = tostring(value or "") end
@@ -3162,7 +3341,8 @@ function Card:buttons(defs)
             _SlideHelpers.tween(btnScale, 0.35, { Scale = 1 }, BACK)
         end)
         local busy = false
-        local originalText = def.name
+        local originalText = def.nameKey and Slide:Translate(def.nameKey) or def.name
+        if def.nameKey then Slide:Localize(btn, def.nameKey, "Text", def.name) end
         local disabled = def.disabled == true
         btn.Active = not disabled
         btn.Interactable = not disabled
@@ -3174,16 +3354,104 @@ function Card:buttons(defs)
             btn.Text = def.loadingText or "Working..."
             btn.TextTransparency = 0.25
             uiSpawn(function()
-                def.callback()
-                if btn.Parent then
-                    btn.Text = originalText
-                    btn.TextTransparency = 0
-                end
+                local ok, failure = pcall(def.callback)
                 busy = false
+                if btn.Parent then
+                    btn.Text = def.nameKey and translatedValue(def.nameKey, def.name) or originalText
+                    btn.TextTransparency = disabled and 0.45 or 0
+                end
+                if not ok then warn("[Slide] Button callback failed: " .. tostring(failure)) end
             end)
         end)
     end
     table.insert(self.rows, { frame = wrap, search = string.lower(table.concat(names, " ")) })
+end
+function Card:assetGrid(o)
+    local name = o.name or "Assets"
+    local title = self:_row(name, o.desc, o.desc and 50 or 40, 0)
+    local slot = self:custom(0)
+    local grid = _SlideHelpers.create("Frame", {
+        Parent = slot, Size = UDim2.fromScale(1, 1), BackgroundTransparency = 1,
+    })
+    local gridLayout = _SlideHelpers.create("UIGridLayout", {
+        Parent = grid, SortOrder = Enum.SortOrder.LayoutOrder,
+        CellPadding = UDim2.fromOffset(o.gap or 8, o.gap or 8),
+        CellSize = UDim2.fromOffset(o.minCellWidth or 105, o.cellHeight or 98),
+    })
+    local currentOptions = o.options or {}
+    local cells = {}
+    local function choices()
+        local ok, values = pcall(function() return type(currentOptions) == "function" and currentOptions() or currentOptions end)
+        return ok and type(values) == "table" and values or {}
+    end
+    local function valueOf(option)
+        if type(option) ~= "table" then return tostring(option) end
+        return tostring(option.Value or option.AssetId or option.Id or option.Image or option.Asset or "")
+    end
+    local function updateSelection(value)
+        for _, item in ipairs(cells) do
+            if item.Stroke and item.Stroke.Parent then
+                item.Stroke.Color = tostring(item.Value) == tostring(value) and Theme.Accent or Theme.Border
+                item.Stroke.Transparency = tostring(item.Value) == tostring(value) and 0.1 or 0.65
+            end
+        end
+    end
+    local function rebuild()
+        for _, cell in ipairs(cells) do
+            if cell.Connection then
+                cell.Connection:Disconnect()
+                RuntimeResourceManager.Root.Connections[cell.Connection] = nil
+            end
+            if cell.Button then cell.Button:Destroy() end
+        end
+        table.clear(cells)
+        for index, option in ipairs(choices()) do
+            local value = valueOf(option)
+            local image = type(option) == "table" and (option.AssetId or option.Image or option.Asset or option.Value or option.Id) or value
+            local label = getDropdownOptionLabel(option)
+            local cell = _SlideHelpers.button({
+                Parent = grid, LayoutOrder = index, BackgroundColor3 = "Surface", BackgroundTransparency = 0.08,
+                Size = UDim2.fromOffset(105, o.cellHeight or 98), ClipsDescendants = true,
+            }, {_SlideHelpers.corner(9)})
+            local stroke = _SlideHelpers.create("UIStroke", {Parent = cell, Color = Theme.Border, Transparency = 0.65, Thickness = 1.5})
+            _SlideHelpers.create("ImageLabel", {Parent = cell, Position = UDim2.fromOffset(3, 3),
+                Size = UDim2.new(1, -6, 1, -25), BackgroundTransparency = 1, Image = normalizeAsset(image),
+                ScaleType = Enum.ScaleType.Crop}, {_SlideHelpers.corner(7)})
+            _SlideHelpers.text({Parent = cell, Position = UDim2.new(0, 4, 1, -21), Size = UDim2.new(1, -8, 0, 19),
+                Text = label, TextSize = 11, TextXAlignment = CENTER, FontFace = Fonts.SemiBold,
+                TextTruncate = Enum.TextTruncate.AtEnd})
+            local connection = connect(cell.Activated, function() _SlideHelpers.setFlag(o.id, value) end)
+            cells[#cells + 1] = {Button = cell, Stroke = stroke, Value = value, Connection = connection}
+        end
+        local width = math.max(1, slot.AbsoluteSize.X)
+        local gap = math.max(0, o.gap or 8)
+        local minWidth = math.max(50, o.minCellWidth or 105)
+        local columns = math.max(1, math.min(o.columns or 3, math.floor((width + gap) / (minWidth + gap))))
+        local cellWidth = math.max(35, math.floor((width - gap * (columns - 1)) / columns))
+        gridLayout.CellSize = UDim2.fromOffset(cellWidth, o.cellHeight or 98)
+        local rows = math.ceil(#cells / columns)
+        slot.Size = UDim2.new(1, 0, 0, rows > 0 and rows * (o.cellHeight or 98) + (rows - 1) * gap or 0)
+        updateSelection(Flags[o.id])
+    end
+    _SlideHelpers.registerControl(o.id, tostring(o.default or ""), updateSelection)
+    window:OnLocaleChanged(rebuild)
+    connect(slot:GetPropertyChangedSignal("AbsoluteSize"), function()
+        if slot.Parent then
+            local width = math.max(1, slot.AbsoluteSize.X)
+            local gap = math.max(0, o.gap or 8)
+            local minWidth = math.max(50, o.minCellWidth or 105)
+            local columns = math.max(1, math.min(o.columns or 3, math.floor((width + gap) / (minWidth + gap))))
+            local cellWidth = math.max(35, math.floor((width - gap * (columns - 1)) / columns))
+            gridLayout.CellSize = UDim2.fromOffset(cellWidth, o.cellHeight or 98)
+            local rows = math.ceil(#cells / columns)
+            slot.Size = UDim2.new(1, 0, 0, rows > 0 and rows * (o.cellHeight or 98) + (rows - 1) * gap or 0)
+        end
+    end)
+    rebuild()
+    return {
+        SetOptions = function(values) currentOptions = values or {}; rebuild() end,
+        Refresh = rebuild,
+    }
 end
 function Card:custom(height)
     self.order += 1
@@ -3232,7 +3500,7 @@ function InterfaceController:Stop(reason)
     if RuntimeLifecycle.State == "Running" then RuntimeLifecycle:Stop(reason or "Slide interface unloaded") end
     return true
 end
-shutdownInterface = function() return InterfaceController:Stop("Slide interface unloaded") end
+shutdownInterface = function() return window:Destroy() end
 local statSession, setFpsStat, setPingStat, statPlayers
 if window.Options.AutoHome ~= false then
 local home = createPage("Home", "home", "OVERVIEW", "Your session at a glance")
@@ -3388,7 +3656,7 @@ local function createExpandableModule(page, options)
         Size = UDim2.new(1, -(62 + (flag and 196 or 50)), 0, 20),
         BackgroundTransparency = 1,
     }, {_SlideHelpers.list(HORIZONTAL, 6, {VerticalAlignment = Enum.VerticalAlignment.Center})})
-    _SlideHelpers.text({
+    local titleLabel = _SlideHelpers.text({
         Parent = titleLine,
         LayoutOrder = 1,
         Size = UDim2.fromScale(0, 1),
@@ -3397,6 +3665,7 @@ local function createExpandableModule(page, options)
         FontFace = Fonts.SemiBold,
         TextSize = 15,
     })
+    if options.NameKey then Slide:Localize(titleLabel, options.NameKey, "Text", title) end
     if type(options.Chip) == "string" and SlideBindings.CHIP_COLORS[options.Chip] then
         createStatusChip(titleLine, options.Chip)
     end
@@ -3409,6 +3678,7 @@ local function createExpandableModule(page, options)
         TextColor3 = "SubText",
         TextTruncate = Enum.TextTruncate.AtEnd,
     })
+    if options.DescriptionKey then Slide:Localize(descriptionLabel, options.DescriptionKey, "Text", description) end
     local right = _SlideHelpers.create("Frame", {
         Parent = header,
         AnchorPoint = Vector2.new(1, 0.5),
@@ -3690,18 +3960,26 @@ function window:CreateKeybindList(options)
     return SlideBindings.keybindPanel
 end
 function window:Notify(title, message, kind)
+    if type(title) == "table" then
+        local options = title
+        local content = options.MessageKey and Slide:Translate(options.MessageKey, table.unpack(options.Args or {})) or options.Message or options.Text or options.Content or ""
+        local kind = options.Type or options.Kind
+        if kind == "error" then kind = "danger" elseif kind == "done" then kind = "success" end
+        return notify(options.TitleKey and Slide:Translate(options.TitleKey) or options.Title or self.Options.Title, tostring(content), kind)
+    end
     return notify(title or self.Options.Title, tostring(message or ""), kind)
 end
 function window:SetFlag(flag, value, options)
+    if type(options) == "boolean" then options = {Silent = options} end
     options = options or {}
     if options.Save == false then
         local suppress = native.Config.SuppressSave
         native.Config.SuppressSave = true
-        local ok = Store:Set(flag, value)
+        local ok = Store:Set(flag, value, options)
         native.Config.SuppressSave = suppress
         return ok
     end
-    return Store:Set(flag, value)
+    return Store:Set(flag, value, options)
 end
 function window:GetFlag(flag, fallback)
     local value = Flags[flag]
@@ -3716,7 +3994,7 @@ function window:SetKeybind(flag, key, mode)
     return true
 end
 function window:OnChanged(flag, callback)
-    return Store:Subscribe(flag, function(value) callback(value, {Flag = flag, Source = "changed"}) end)
+    return Store:Subscribe(flag, function(value, _, info) callback(value, info or {Flag = flag, Source = "code"}) end)
 end
 function window:SetInterfaceSize(percent, device)
     percent = math.clamp(tonumber(percent) or 75, self.Options.MinScale, self.Options.MaxScale)
@@ -3832,7 +4110,7 @@ function window:CreateTab(spec)
         createNavigationGroup(string.upper(group))
         self.LastGroup = group
     end
-    local raw = createPage(name, spec.Icon or "settings", spec.Breadcrumb or string.upper(group .. " / " .. name), spec.Description or "", spec.SideWidth)
+    local raw = createPage(name, spec.Icon or "settings", spec.Breadcrumb or string.upper(group .. " / " .. name), spec.Description or "", spec.SideWidth, spec)
     local tab = setmetatable({Window = self, Raw = raw, Name = name, Options = spec, Modules = {}, NextColumn = 0}, Tab)
     table.insert(self.Tabs, tab)
     self.TabsByName[name] = tab
@@ -3916,7 +4194,16 @@ function Tab:CreateModule(spec)
     end
     function module:AddSection(title, column)
         local which = (column == "Right" or column == 2) and 2 or 1
-        local card = raw:section(title, which)
+        local spec = type(title) == "table" and title or {Name = title}
+        local heading = spec.Name or spec.Title or spec.Text
+        local card = raw:section(heading, which)
+        if spec.NameKey and heading then
+            for _, child in ipairs(card.body:GetChildren()) do
+                if child:IsA("TextLabel") and child.Text == string.upper(heading) then
+                    Slide:Localize(child, spec.NameKey, "Text", string.upper(heading))
+                end
+            end
+        end
         self.ColumnCards[which] = card
         if which == 1 then self.Raw = card end
         return card
@@ -3933,6 +4220,15 @@ function Tab:CreateModule(spec)
     end
     table.insert(self.Modules, module)
     table.insert(self.Window.Modules, module)
+    if spec.NameKey then
+        self.Window:OnLocaleChanged(function()
+            if module.Frame and module.Frame.Parent then
+                local metadata = flag and SlideBindings.toggleMeta[flag]
+                if metadata then metadata.module = translatedValue(spec.NameKey, name) end
+                if refreshKeybindPanel then refreshKeybindPanel() end
+            end
+        end)
+    end
     local initiallyExpanded = spec.DefaultExpanded == true
     if spec.PersistExpanded ~= false and type(self.Window.ConfigValues[expansionKey]) == "boolean" then
         initiallyExpanded = self.Window.ConfigValues[expansionKey]
@@ -3951,15 +4247,32 @@ function Module:_bindControl(spec, kind, nativeMethod, payload)
     payload.id, payload.name, payload.desc = flag, name, spec.Description
     payload.default = spec.Default
     local nativeCard = self:_cardFor(spec)
-    nativeMethod(nativeCard, payload)
+    local nativeResult = nativeMethod(nativeCard, payload)
     local row = nativeCard.rows[#nativeCard.rows]
+    if row and row.frame then
+        for _, child in ipairs(row.frame:GetDescendants()) do
+            if child:IsA("TextLabel") then
+                if spec.NameKey and child.Text == tostring(name) then Slide:Localize(child, spec.NameKey, "Text", name)
+                elseif spec.DescriptionKey and child.Text == tostring(spec.Description) then Slide:Localize(child, spec.DescriptionKey, "Text", spec.Description) end
+            end
+        end
+    end
     local control = {Window = self.Window, Module = self, Flag = flag, Name = name, Type = kind, Instance = row and row.frame}
     function control:Get() return self.Window:GetFlag(self.Flag) end
-    function control:Set(value) return self.Window:SetFlag(self.Flag, value) end
+    function control:Set(value, silent) return self.Window:SetFlag(self.Flag, value, {Silent = silent == true, Source = "code"}) end
     function control:OnChanged(callback) return self.Window:OnChanged(self.Flag, callback) end
     function control:Destroy()
         if self.Instance then self.Instance:Destroy() end
         self.Window.Controls[self.Flag] = nil
+    end
+    control.Native = nativeResult
+    if nativeResult and type(nativeResult.SetOptions) == "function" then
+        function control:SetOptions(options, keepSelection)
+            self.Native.SetOptions(options)
+            if keepSelection == false then self:Set(kind == "MultiDropdown" and {} or "None", true) end
+            return self
+        end
+        function control:RefreshOptions() self.Native.Refresh() end
     end
     self.Window.Controls[flag] = control
     table.insert(self.Controls, control)
@@ -4007,15 +4320,33 @@ function Module:Slider(spec)
 end
 function Module:Dropdown(spec)
     spec = controlOptions(spec, "Dropdown")
-    return self:_bindControl(spec, "Dropdown", Card.dropdown, {options = spec.Options or spec.Values, default = spec.Default or "None"})
+    return self:_bindControl(spec, "Dropdown", Card.dropdown, {options = spec.Options or spec.Values, default = spec.Default or "None", playerSelect = spec.PlayerSelect == true})
 end
 function Module:MultiDropdown(spec)
     spec = controlOptions(spec, "MultiDropdown")
-    return self:_bindControl(spec, "MultiDropdown", Card.multiSelect, {options = spec.Options or spec.Values, default = spec.Default or {}})
+    local flag = tostring(spec.Flag or spec.Id or (self.Tab.Name .. "/" .. self.Name .. "/" .. (spec.Name or spec.Title or "MultiDropdown")))
+    Store.Multi[flag] = true
+    spec.Default = normalizeMulti(spec.Default or {})
+    local control = self:_bindControl(spec, "MultiDropdown", Card.multiSelect, {options = spec.Options or spec.Values, default = spec.Default, playerSelect = spec.PlayerSelect == true})
+    function control:GetArray()
+        local result = {}
+        for key, enabled in pairs(self:Get() or {}) do if enabled then result[#result + 1] = key end end
+        table.sort(result)
+        return result
+    end
+    return control
 end
+function Module:AssetGrid(spec)
+    spec = controlOptions(spec, "AssetGrid")
+    return self:_bindControl(spec, "AssetGrid", Card.assetGrid, {
+        options = spec.Options or spec.Values, default = spec.Default,
+        columns = spec.Columns, gap = spec.Gap, minCellWidth = spec.MinCellWidth, cellHeight = spec.CellHeight,
+    })
+end
+Module.AddAssetGrid = Module.AssetGrid
 function Module:Textbox(spec)
     spec = controlOptions(spec, "Textbox")
-    return self:_bindControl(spec, "Textbox", Card.textInput, {maxLength = spec.MaxLength, default = tostring(spec.Default or "")})
+    return self:_bindControl(spec, "Textbox", Card.textInput, {maxLength = spec.MaxLength, default = tostring(spec.Default or ""), placeholder = spec.Placeholder, placeholderKey = spec.PlaceholderKey})
 end
 function Module:Colorpicker(spec)
     spec = controlOptions(spec, "Colorpicker")
@@ -4026,28 +4357,44 @@ function Module:Keybind(spec)
     spec = controlOptions(spec, "Keybind")
     local name, flag = prepareControl(self, spec)
     local nativeCard = self:_cardFor(spec)
-    nativeCard:keybind({id = flag, name = name, desc = spec.Description, default = spec.Default or "None", mode = spec.Mode, keyboardOnly = spec.KeyboardOnly == true})
+    spec.Default = normalizeKeybindInput(spec.Default or "None")
+    SlideBindings.independentKeys[flag] = {Mode = spec.Mode == "Hold" and "Hold" or "Toggle", Callback = spec.Callback, OnPressed = spec.OnPressed, OnReleased = spec.OnReleased, ToggleFlag = spec.ToggleFlag}
+    table.insert(SlideBindings.independentOrder, flag)
+    nativeCard:keybind({id = flag, name = name, desc = spec.Description, default = spec.Default, mode = spec.Mode, keyboardOnly = spec.KeyboardOnly == true})
     local row = nativeCard.rows[#nativeCard.rows]
     local control = {Window = self.Window, Flag = flag, Name = name, Instance = row and row.frame, Type = "Keybind"}
     function control:Get() return self.Window:GetFlag(self.Flag) end
     function control:Set(value) return self.Window:SetFlag(self.Flag, value) end
     self.Window.Controls[flag] = control
     table.insert(self.Controls, control)
-    if type(spec.Callback) == "function" then self.Window:OnChanged(flag, spec.Callback) end
+    function control:SetKeybind(key) return self:Set(key) end
+    function control:GetKeybind() return self:Get() end
+    function control:OnChanged(callback) return self.Window:OnChanged(self.Flag, callback) end
+    if spec.NameKey and row and row.frame then
+        for _, label in ipairs(row.frame:GetDescendants()) do
+            if label:IsA("TextLabel") then
+                if spec.NameKey and label.Text == name then Slide:Localize(label, spec.NameKey, "Text", name)
+                elseif spec.DescriptionKey and label.Text == spec.Description then Slide:Localize(label, spec.DescriptionKey, "Text", spec.Description) end
+            end
+        end
+    end
+    if type(spec.OnBindChanged) == "function" then self.Window:OnChanged(flag, spec.OnBindChanged) end
     return control
 end
 function Module:Button(spec)
     spec = controlOptions(spec, "Button")
     local callback = spec.Callback or function() end
     local nativeCard = self:_cardFor(spec)
-    nativeCard:buttons({{name = spec.Name or spec.Title or "Action", style = spec.Style, callback = callback, disabled = spec.Disabled}})
+    nativeCard:buttons({{name = spec.Name or spec.Title or "Action", nameKey = spec.NameKey, style = spec.Style, callback = callback, disabled = spec.Disabled}})
     return nativeCard.rows[#nativeCard.rows]
 end
 function Module:Paragraph(spec)
     spec = controlOptions(spec, "Paragraph")
     local value = self:_cardFor(spec):custom(spec.Height or 55)
-    _SlideHelpers.text({Parent = value, Size = UDim2.new(1, -15, 0, 22), Text = spec.Name or "", FontFace = Fonts.SemiBold, TextSize = 14})
-    _SlideHelpers.text({Parent = value, Position = UDim2.fromOffset(0, 22), Size = UDim2.new(1, -12, 1, -23), Text = spec.Content or spec.Description or "", TextSize = 12, TextColor3 = "SubText", TextWrapped = true})
+    local heading = _SlideHelpers.text({Parent = value, Size = UDim2.new(1, -15, 0, 22), Text = spec.Name or "", FontFace = Fonts.SemiBold, TextSize = 14})
+    local content = _SlideHelpers.text({Parent = value, Position = UDim2.fromOffset(0, 22), Size = UDim2.new(1, -12, 1, -23), Text = spec.Content or spec.Description or "", TextSize = 12, TextColor3 = "SubText", TextWrapped = true})
+    if spec.NameKey then Slide:Localize(heading, spec.NameKey, "Text", spec.Name) end
+    if spec.ContentKey or spec.DescriptionKey then Slide:Localize(content, spec.ContentKey or spec.DescriptionKey, "Text", spec.Content or spec.Description) end
     return value
 end
 function Module:Divider()
@@ -4182,7 +4529,22 @@ connect(UserInputService.InputBegan, function(input, consumed)
             if Flags[metadata.bind .. "_mode"] == "Hold" then
                 setHolding(id, true)
             else
-                Store:Set(id, not Flags[id])
+                Store:Set(id, not Flags[id], {Source = "keybind"})
+            end
+        end
+    end
+    for _, id in ipairs(SlideBindings.independentOrder) do
+        local entry = SlideBindings.independentKeys[id]
+        if entry and Flags[id] == key and key ~= "None" then
+            local hold = entry.Mode == "Hold"
+            if not SlideBindings.independentHeld[id] then
+                SlideBindings.independentHeld[id] = true
+                if type(entry.ToggleFlag) == "string" then
+                    local current = Flags[entry.ToggleFlag] == true
+                    Store:Set(entry.ToggleFlag, hold or not current, {Source = "keybind"})
+                end
+                if type(entry.OnPressed) == "function" then pcall(entry.OnPressed, input) end
+                if type(entry.Callback) == "function" then pcall(entry.Callback, Flags[id], "press", input) end
             end
         end
     end
@@ -4194,9 +4556,27 @@ connect(UserInputService.InputEnded, function(input)
         local metadata = SlideBindings.toggleMeta[id]
         if metadata and Flags[metadata.bind] == key and Flags[metadata.bind .. "_mode"] == "Hold" then setHolding(id, false) end
     end
+    for _, id in ipairs(SlideBindings.independentOrder) do
+        local entry = SlideBindings.independentKeys[id]
+        if entry and Flags[id] == key and SlideBindings.independentHeld[id] then
+            SlideBindings.independentHeld[id] = nil
+            if entry.Mode == "Hold" and type(entry.ToggleFlag) == "string" then Store:Set(entry.ToggleFlag, false, {Source = "keybind"}) end
+            if type(entry.OnReleased) == "function" then pcall(entry.OnReleased, input) end
+            if type(entry.Callback) == "function" then pcall(entry.Callback, Flags[id], "release", input) end
+        end
+    end
 end)
 connect(UserInputService.WindowFocusReleased, function()
     for flag in pairs(SlideBindings.heldKeys) do setHolding(flag, false) end
+    for id in pairs(SlideBindings.independentHeld) do
+        local entry = SlideBindings.independentKeys[id]
+        SlideBindings.independentHeld[id] = nil
+        if entry then
+            if entry.Mode == "Hold" and type(entry.ToggleFlag) == "string" then Store:Set(entry.ToggleFlag, false, {Source = "keybind"}) end
+            if type(entry.OnReleased) == "function" then pcall(entry.OnReleased) end
+            if type(entry.Callback) == "function" then pcall(entry.Callback, Flags[id], "release") end
+        end
+    end
 end)
 Store:SubscribeAll(function(id, value)
     if id == "ui_watermark" then SlideBindings.watermark.Visible = value == true end
@@ -4286,7 +4666,7 @@ function window:ReloadConfig()
     if not self:LoadConfig() then return false end
     for id, default in pairs(Store.Defaults) do
         local stored = self.ConfigValues["interface.slide." .. id]
-        if stored ~= nil then self:SetFlag(id, stored, {Save = false}) end
+        if stored ~= nil then self:SetFlag(id, stored, {Save = false, Source = "config"}) end
     end
     local size = self.ConfigValues[slideMobile and "interface.size.mobile" or "interface.size.desktop"]
     if size then self:SetInterfaceSize(size) end
@@ -4295,7 +4675,7 @@ function window:ReloadConfig()
 end
 function window:ResetConfig()
     native.Config.SuppressSave = true
-    for id, default in pairs(Store.Defaults) do Store:Set(id, default) end
+    for id, default in pairs(Store.Defaults) do Store:Set(id, default, {Source = "reset"}) end
     native.Config.SuppressSave = false
     self.ConfigValues = {}
     self:SetInterfaceSize(slideMobile and self.Options.MobileSize or self.Options.DesktopSize)
@@ -4348,6 +4728,7 @@ holder.Visible = window.Visible
 fitSlideToScreen()
 if not window.Visible then holder.Visible = false end
 if window.Options.LoadOriginalLogo ~= false then uiSpawn(Logo.load) end
+if window.Options.Exclusive ~= false then env.SlideUnload = shutdownInterface end
 return window
 end
 return completeWindow()
@@ -4357,6 +4738,7 @@ function Window:Destroy()
     self.SaveGeneration += 1
     if self.Options.AutoSave then self:SaveConfig() end
     self.Destroyed = true
+    self:_runDestroyCallbacks()
     if self.InterfaceController and self.InterfaceController.State ~= "Stopped" then
         self.InterfaceController:Stop("Window destroyed")
     elseif self.RuntimeLifecycle then
@@ -4376,13 +4758,16 @@ function Slide:CreateWindow(options)
         MinScale = 25, MaxScale = 175, MenuKey = "X",
         Background = "84010790949905", BackgroundTransparency = 0.48,
         MobileButtonAsset = "86160466363148", ShowMobileButton = true,
-        AutoHome = true, AutoSettings = true, Migrations = {}, Backgrounds = {},
+        AutoHome = true, AutoSettings = true, Backgrounds = {},
         ToggleNotifications = false, Exclusive = true,
     }
     for key, value in pairs(options) do defaults[key] = value end
     defaults.Id = sanitize(defaults.Id, "Slide")
-    defaults.Folder = tostring(defaults.FolderName or defaults.Folder)
+    local requestedFolder = sanitize(defaults.FolderName or defaults.Folder, "Slide")
+    defaults.Folder = requestedFolder:sub(1, 5):lower() == "slide" and requestedFolder or ("Slide" .. requestedFolder)
     defaults.ConfigName = sanitize(defaults.ConfigName, "default")
+    if defaults.Logo == nil and defaults.Icon then defaults.Logo = defaults.Icon end
+    if type(defaults.Language) == "string" then Slide:SetLanguage(defaults.Language) end
     local registry = environment()
     local key = "__SlideOriginalWindow_" .. defaults.Id
     local previous = registry[key]
@@ -4405,6 +4790,7 @@ function Slide:CreateWindow(options)
     registry[key] = window
     Slide.Windows[defaults.Id] = window
     local runtime, resources = createRuntime(window)
+    runtime:OnStop(function() window:_runDestroyCallbacks() end)
     local config = window:_createConfig()
     local UI = {Config = config, ScalePreference = defaults.DesktopSize / 100}
     local InterfaceRuntimeState = {}
