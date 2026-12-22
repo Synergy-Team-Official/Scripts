@@ -3422,28 +3422,29 @@ function Card:assetGrid(o)
     local grid = _SlideHelpers.create("Frame", {
         Parent = slot, Size = UDim2.fromScale(1, 1), BackgroundTransparency = 1,
     })
+    local gap = math.max(0, tonumber(o.gap) or 8)
+    local cellHeight = math.max(1, tonumber(o.cellHeight) or 98)
+    local cellWidth = math.max(cellHeight, tonumber(o.minCellWidth) or 105)
     local gridLayout = _SlideHelpers.create("UIGridLayout", {
         Parent = grid, SortOrder = Enum.SortOrder.LayoutOrder,
-        CellPadding = UDim2.fromOffset(o.gap or 8, o.gap or 8),
-        CellSize = UDim2.fromOffset(o.minCellWidth or 105, o.cellHeight or 98),
+        CellPadding = UDim2.fromOffset(gap, gap),
+        CellSize = UDim2.fromOffset(cellWidth, cellHeight),
     })
     local currentOptions = o.options or {}
     local cells = {}
     local lastGridWidth = -1
     local function layoutGrid(force)
-        local width = math.max(1, grid.AbsoluteSize.X)
-        if width <= 1 then width = math.max(1, slot.AbsoluteSize.X) end
+        local scale = math.max(SlideBindings.holderScale.Scale, 0.01)
+        local width = grid.AbsoluteSize.X / scale
+        if width <= 1 then width = slot.AbsoluteSize.X / scale end
+        if width <= 1 then return end
         if not force and math.abs(width - lastGridWidth) < 0.5 then return end
         lastGridWidth = width
-        local gap = math.max(0, o.gap or 8)
-        local minWidth = math.max(50, o.minCellWidth or 105)
-        local maxColumns = math.max(1, o.columns or 3)
-        local columns = math.max(1, math.min(maxColumns, math.floor((width + gap) / (minWidth + gap))))
-        local cellWidth = math.max(35, math.floor((width - gap * (columns - 1)) / columns + 0.5))
+        local columns = math.max(1, math.floor((width + gap) / (cellWidth + gap)))
+        columns = math.min(columns, math.max(1, #cells))
         gridLayout.FillDirectionMaxCells = columns
-        gridLayout.CellSize = UDim2.fromOffset(cellWidth, o.cellHeight or 98)
         local rows = math.ceil(#cells / columns)
-        slot.Size = UDim2.new(1, 0, 0, rows > 0 and rows * (o.cellHeight or 98) + (rows - 1) * gap or 0)
+        slot.Size = UDim2.new(1, 0, 0, rows > 0 and rows * cellHeight + (rows - 1) * gap or 0)
     end
     local function choices()
         local ok, values = pcall(function() return type(currentOptions) == "function" and currentOptions() or currentOptions end)
@@ -3476,7 +3477,7 @@ function Card:assetGrid(o)
             local label = getDropdownOptionLabel(option)
             local cell = _SlideHelpers.button({
                 Parent = grid, LayoutOrder = index, BackgroundColor3 = "Surface", BackgroundTransparency = 0.08,
-                Size = UDim2.fromOffset(105, o.cellHeight or 98), ClipsDescendants = true,
+                Size = UDim2.fromOffset(cellWidth, cellHeight), ClipsDescendants = true,
             }, {_SlideHelpers.corner(9)})
             local stroke = _SlideHelpers.create("UIStroke", {Parent = cell, Color = Theme.Border, Transparency = 0.65, Thickness = 1.5})
             _SlideHelpers.create("ImageLabel", {Parent = cell, Position = UDim2.fromOffset(3, 3),
@@ -3495,6 +3496,9 @@ function Card:assetGrid(o)
     window:OnLocaleChanged(rebuild)
     connect(grid:GetPropertyChangedSignal("AbsoluteSize"), function()
         if grid.Parent then layoutGrid(false) end
+    end)
+    connect(SlideBindings.holderScale:GetPropertyChangedSignal("Scale"), function()
+        if grid.Parent then layoutGrid(true) end
     end)
     rebuild()
     return {
