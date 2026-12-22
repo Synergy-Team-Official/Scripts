@@ -2258,8 +2258,32 @@ local currentPage = nil
 local navOrder = 0
 local navY = NAV_TOP
 local navIndicatorGeneration = 0
+local function navigationIndicatorTarget(page)
+    local y = page.navY
+    local height = slideMobile and 42 or 38
+    local navButton = page.nav
+    local scale = math.max(SlideBindings.holderScale.Scale, 0.001)
+    if navButton and navButton.Parent and navButton.AbsoluteSize.Y > 0 and navLayer.Parent then
+        y = (navButton.AbsolutePosition.Y - navLayer.AbsolutePosition.Y) / scale
+        height = navButton.AbsoluteSize.Y / scale
+    end
+    return UDim2.fromOffset(12, math.max(0, y)), height
+end
+local function placeNavigationIndicator(page, instant)
+    if not page or not navPill.Parent then return end
+    local target, height = navigationIndicatorTarget(page)
+    navPill.Size = UDim2.new(1, -24, 0, height)
+    if instant then
+        navPill.Position = target
+    else
+        _SlideHelpers.tween(navPill, 0.5, { Position = target })
+    end
+end
 local function setActiveNavigationPage(page)
+    if not page then return end
     if currentPage == page then
+        page.setActive(true)
+        placeNavigationIndicator(page, true)
         return
     end
     closePopup()
@@ -2275,14 +2299,12 @@ local function setActiveNavigationPage(page)
     navIndicatorGeneration += 1
     local indicatorGeneration = navIndicatorGeneration
     page.setActive(true)
-    local target = UDim2.fromOffset(12, page.navY)
+    placeNavigationIndicator(page, first)
     if first then
-        navPill.Position = target
         navPill.BackgroundTransparency = 0.93
         SlideBindings.navPillStroke.Transparency = 0.84
         navBar.BackgroundTransparency = 0
     else
-        _SlideHelpers.tween(navPill, 0.5, { Position = target })
         local expansion = _SlideHelpers.tween(navBar, 0.16, { Size = UDim2.fromOffset(3, 28) }, QUAD)
         if expansion then
             connect(expansion.Completed, function(playbackState)
@@ -2306,6 +2328,18 @@ local function setActiveNavigationPage(page)
         _SlideHelpers.tween(veil, 0.45, { BackgroundTransparency = 1 }, QUAD, OUT, 0.04 + (i - 1) * 0.055)
     end
 end
+connect(navList:GetPropertyChangedSignal("CanvasPosition"), function()
+    if currentPage then placeNavigationIndicator(currentPage, true) end
+end)
+connect(navList:GetPropertyChangedSignal("AbsolutePosition"), function()
+    if currentPage then placeNavigationIndicator(currentPage, true) end
+end)
+connect(navList:GetPropertyChangedSignal("AbsoluteSize"), function()
+    if currentPage then placeNavigationIndicator(currentPage, true) end
+end)
+connect(SlideBindings.holderScale:GetPropertyChangedSignal("Scale"), function()
+    if currentPage then placeNavigationIndicator(currentPage, true) end
+end)
 local function createNavigationGroup(title)
     navOrder += 1
     navY += 30 + NAV_GAP
@@ -2408,6 +2442,7 @@ local function createPage(name, iconName, crumb, description, sideWidth, keys)
     })
     local page = {
         name = name,
+        nav = nav,
         scroll = scroll,
         side = side,
         sideWidth = sideWidth,
@@ -2464,7 +2499,11 @@ local function createPage(name, iconName, crumb, description, sideWidth, keys)
         playButtonRipple(nav)
     end)
     connect(nav.MouseButton1Click, function()
-        setActiveNavigationPage(page)
+        if page.Tab then
+            window:SelectTab(page.Tab)
+        else
+            setActiveNavigationPage(page)
+        end
     end)
     table.insert(pages, page)
     return page
@@ -3380,6 +3419,22 @@ function Card:assetGrid(o)
     })
     local currentOptions = o.options or {}
     local cells = {}
+    local lastGridWidth = -1
+    local function layoutGrid(force)
+        local width = math.max(1, grid.AbsoluteSize.X)
+        if width <= 1 then width = math.max(1, slot.AbsoluteSize.X) end
+        if not force and math.abs(width - lastGridWidth) < 0.5 then return end
+        lastGridWidth = width
+        local gap = math.max(0, o.gap or 8)
+        local minWidth = math.max(50, o.minCellWidth or 105)
+        local maxColumns = math.max(1, o.columns or 3)
+        local columns = math.max(1, math.min(maxColumns, math.floor((width + gap) / (minWidth + gap))))
+        local cellWidth = math.max(35, math.floor((width - gap * (columns - 1)) / columns + 0.5))
+        gridLayout.FillDirectionMaxCells = columns
+        gridLayout.CellSize = UDim2.fromOffset(cellWidth, o.cellHeight or 98)
+        local rows = math.ceil(#cells / columns)
+        slot.Size = UDim2.new(1, 0, 0, rows > 0 and rows * (o.cellHeight or 98) + (rows - 1) * gap or 0)
+    end
     local function choices()
         local ok, values = pcall(function() return type(currentOptions) == "function" and currentOptions() or currentOptions end)
         return ok and type(values) == "table" and values or {}
@@ -3423,29 +3478,13 @@ function Card:assetGrid(o)
             local connection = connect(cell.Activated, function() _SlideHelpers.setFlag(o.id, value) end)
             cells[#cells + 1] = {Button = cell, Stroke = stroke, Value = value, Connection = connection}
         end
-        local width = math.max(1, slot.AbsoluteSize.X)
-        local gap = math.max(0, o.gap or 8)
-        local minWidth = math.max(50, o.minCellWidth or 105)
-        local columns = math.max(1, math.min(o.columns or 3, math.floor((width + gap) / (minWidth + gap))))
-        local cellWidth = math.max(35, math.floor((width - gap * (columns - 1)) / columns))
-        gridLayout.CellSize = UDim2.fromOffset(cellWidth, o.cellHeight or 98)
-        local rows = math.ceil(#cells / columns)
-        slot.Size = UDim2.new(1, 0, 0, rows > 0 and rows * (o.cellHeight or 98) + (rows - 1) * gap or 0)
+        layoutGrid(true)
         updateSelection(Flags[o.id])
     end
     _SlideHelpers.registerControl(o.id, tostring(o.default or ""), updateSelection)
     window:OnLocaleChanged(rebuild)
-    connect(slot:GetPropertyChangedSignal("AbsoluteSize"), function()
-        if slot.Parent then
-            local width = math.max(1, slot.AbsoluteSize.X)
-            local gap = math.max(0, o.gap or 8)
-            local minWidth = math.max(50, o.minCellWidth or 105)
-            local columns = math.max(1, math.min(o.columns or 3, math.floor((width + gap) / (minWidth + gap))))
-            local cellWidth = math.max(35, math.floor((width - gap * (columns - 1)) / columns))
-            gridLayout.CellSize = UDim2.fromOffset(cellWidth, o.cellHeight or 98)
-            local rows = math.ceil(#cells / columns)
-            slot.Size = UDim2.new(1, 0, 0, rows > 0 and rows * (o.cellHeight or 98) + (rows - 1) * gap or 0)
-        end
+    connect(grid:GetPropertyChangedSignal("AbsoluteSize"), function()
+        if grid.Parent then layoutGrid(false) end
     end)
     rebuild()
     return {
@@ -4114,6 +4153,7 @@ function window:CreateTab(spec)
     local tab = setmetatable({Window = self, Raw = raw, Name = name, Options = spec, Modules = {}, NextColumn = 0}, Tab)
     table.insert(self.Tabs, tab)
     self.TabsByName[name] = tab
+    raw.Tab = tab
     if not currentPage then setActiveNavigationPage(raw) end
     if self.PendingTab == name then
         self:SelectTab(tab)
@@ -4686,6 +4726,7 @@ end
 if window.Options.AutoHome ~= false and window.Home then
     local homeTab = setmetatable({Window = window, Raw = home, Name = "Home", Options = {Name = "Home"}, Modules = {}, NextColumn = 0}, Tab)
     window.Home = homeTab
+    home.Tab = homeTab
     table.insert(window.Tabs, homeTab)
     window.TabsByName.Home = homeTab
 end
@@ -4726,6 +4767,10 @@ holder.Position = dragTarget
 window.Visible = window.Options.Visible ~= false
 holder.Visible = window.Visible
 fitSlideToScreen()
+uiSpawn(function()
+    RunService.RenderStepped:Wait()
+    if currentPage and navPill.Parent then placeNavigationIndicator(currentPage, true) end
+end)
 if not window.Visible then holder.Visible = false end
 if window.Options.LoadOriginalLogo ~= false then uiSpawn(Logo.load) end
 if window.Options.Exclusive ~= false then env.SlideUnload = shutdownInterface end
