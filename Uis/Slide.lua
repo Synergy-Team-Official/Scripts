@@ -6,7 +6,7 @@ local HttpService = game:GetService("HttpService")
 local LocalPlayer = Players.LocalPlayer or Players.PlayerAdded:Wait()
 local IsMobile = UserInputService.TouchEnabled and not UserInputService.MouseEnabled
 
-local Slide = {Version = "2.1.0", Windows = {}, IconCache = {}, IconPending = {}, IconLoading = {},
+local Slide = {Version = "2.2.0", Windows = {}, IconCache = {}, IconPending = {}, IconLoading = {},
     Locales = {}, Language = "en", Localized = setmetatable({}, {__mode = "k"})}
 Slide.__index = Slide
 Slide.IconSources = {
@@ -3850,24 +3850,55 @@ local function createExpandableModule(page, options)
             badge.BackgroundTransparency = 0.84
             paintIcon(Theme.Accent, 0)
         end
-        if options.Keybind == true then
-            local bindId = flag .. "_bind"
+        local keybindSpec = options.HeaderKeybind
+        if keybindSpec == nil then keybindSpec = options.Keybind end
+        if keybindSpec == nil then keybindSpec = options.key end
+        if keybindSpec == true or type(keybindSpec) == "table" then
+            local keyOptions = type(keybindSpec) == "table" and keybindSpec or {}
+            local bindId = keyOptions.Flag or keyOptions.Id or keyOptions.id or options.KeybindFlag or (flag .. "_bind")
+            assert(type(bindId) == "string" and bindId ~= "" and bindId ~= flag, "Module keybind requires a unique flag")
+            assert(not SlideBindings.bindIds[bindId] and not SlideBindings.independentKeys[bindId]
+                and Store.Defaults[bindId] == nil and Store.Defaults[bindId .. "_mode"] == nil,
+                "Duplicate module keybind flag: " .. bindId)
+            local defaultKey = keyOptions.Default or keyOptions.default or keyOptions.Key or keyOptions.key or options.DefaultKey or "None"
+            defaultKey = normalizeKeybindInput(defaultKey)
+            assert(isValidKeybindInput(defaultKey), "Invalid default module key")
+            local keyMode = keyOptions.Mode or keyOptions.mode or options.KeybindMode or "Toggle"
+            assert(keyMode == "Toggle" or keyMode == "Hold", "Module keybind mode must be Toggle or Hold")
             SlideBindings.bindIds[bindId] = true
             SlideBindings.slidePreferences[bindId] = true
             SlideBindings.slidePreferences[bindId .. "_mode"] = true
             if not slideMobile then
                 createKeybindControl(right, {
                     id = bindId,
-                    default = options.DefaultKey or "None",
+                    default = defaultKey,
                     modes = true,
-                    mode = options.KeybindMode or "Toggle",
+                    mode = keyMode,
                 }).LayoutOrder = 1
             else
-                Store:Register(bindId, options.DefaultKey or "None")
-                Store:Register(bindId .. "_mode", options.KeybindMode or "Toggle")
+                Store:Register(bindId, defaultKey)
+                Store:Register(bindId .. "_mode", keyMode)
             end
+            module.keybindFlag = bindId
             SlideBindings.toggleMeta[flag] = {module = title, bind = bindId}
             table.insert(SlideBindings.moduleOrder, flag)
+            local assigned = {}
+            local menuKey = Flags.ui_menu_key
+            if isValidMenuKeybind(menuKey) then assigned[menuKey] = true end
+            for _, moduleFlag in ipairs(SlideBindings.moduleOrder) do
+                local metadata = SlideBindings.toggleMeta[moduleFlag]
+                local key = metadata and Flags[metadata.bind]
+                if key and key ~= "None" then
+                    if not isValidKeybindInput(key) or assigned[key] then
+                        Store:Set(metadata.bind, "None", {Source = "keybind"})
+                    else
+                        assigned[key] = true
+                    end
+                end
+                if metadata and Flags[metadata.bind .. "_mode"] == "Hold" and Flags[moduleFlag] then
+                    setHolding(moduleFlag, false)
+                end
+            end
         end
     end
     local function getModuleHeight()
@@ -4051,12 +4082,26 @@ function window:GetFlag(flag, fallback)
     return value ~= nil and value or fallback
 end
 function window:SetKeybind(flag, key, mode)
-    local bindId = flag .. "_bind"
-    if not SlideBindings.toggleMeta[flag] then return false, "Keybinds disabled for this control" end
+    local metadata = SlideBindings.toggleMeta[flag]
+    if not metadata then return false, "Keybinds disabled for this control" end
+    local bindId = metadata.bind
+    key = normalizeKeybindInput(key)
     if not isValidKeybindInput(key) then return false, "Invalid key" end
-    self:SetFlag(bindId, key)
-    if mode then self:SetFlag(bindId .. "_mode", mode == "Hold" and "Hold" or "Toggle") end
+    if mode ~= nil and mode ~= "Toggle" and mode ~= "Hold" then return false, "Invalid keybind mode" end
+    if not self:SetFlag(bindId, key) then return false, "Unable to set keybind" end
+    if mode ~= nil and not self:SetFlag(bindId .. "_mode", mode) then return false, "Unable to set keybind mode" end
     return true
+end
+function window:GetKeybind(flag)
+    local metadata = SlideBindings.toggleMeta[flag]
+    if not metadata then return nil end
+    return self:GetFlag(metadata.bind, "None"), self:GetFlag(metadata.bind .. "_mode", "Toggle")
+end
+function window:SetKeybindMode(flag, mode)
+    local metadata = SlideBindings.toggleMeta[flag]
+    if not metadata then return false, "Keybinds disabled for this control" end
+    if mode ~= "Toggle" and mode ~= "Hold" then return false, "Invalid keybind mode" end
+    return self:SetFlag(metadata.bind .. "_mode", mode)
 end
 function window:OnChanged(flag, callback)
     return Store:Subscribe(flag, function(value, _, info) callback(value, info or {Flag = flag, Source = "code"}) end)
@@ -4205,6 +4250,12 @@ function Tab:CreateModule(spec)
     if spec.Toggle == true and not flag then
         flag = "module." .. sanitize(self.Name, "Tab") .. "." .. sanitize(name, "Module")
     end
+    local moduleKeybind = spec.HeaderKeybind
+    if moduleKeybind == nil then moduleKeybind = spec.Keybind end
+    if moduleKeybind == nil then moduleKeybind = spec.key end
+    if (moduleKeybind == true or type(moduleKeybind) == "table") and not flag then
+        error("Module keybind requires a module Flag or Toggle = true", 2)
+    end
     if flag then
         assert(type(flag) == "string" and flag ~= "", "Module Flag must be a string")
         assert(not self.Window.Controls[flag], "Duplicate module flag: " .. flag)
@@ -4246,13 +4297,28 @@ function Tab:CreateModule(spec)
     function module:GetEnabled()
         return self.Flag and self.Window:GetFlag(self.Flag, false) or nil
     end
+    module.KeybindFlag = raw.keybindFlag
+    function module:HasKeybind()
+        return self.KeybindFlag ~= nil
+    end
     function module:SetKeybind(key, mode)
-        assert(self.Flag and spec.Keybind == true, "Header keybind is not enabled for this module")
+        assert(self.Flag and self.KeybindFlag, "Header keybind is not enabled for this module")
         return self.Window:SetKeybind(self.Flag, key, mode)
     end
     function module:GetKeybind()
-        if not self.Flag or spec.Keybind ~= true then return nil end
-        return self.Window:GetFlag(self.Flag .. "_bind", "None"), self.Window:GetFlag(self.Flag .. "_bind_mode", "Toggle")
+        if not self.Flag or not self.KeybindFlag then return nil end
+        return self.Window:GetKeybind(self.Flag)
+    end
+    function module:SetKeybindMode(mode)
+        assert(self.Flag and self.KeybindFlag, "Header keybind is not enabled for this module")
+        return self.Window:SetKeybindMode(self.Flag, mode)
+    end
+    function module:GetKeybindMode()
+        local _, mode = self:GetKeybind()
+        return mode
+    end
+    function module:ClearKeybind()
+        return self:SetKeybind("None")
     end
     function module:_cardFor(controlSpec)
         local which = (controlSpec.Column == "Right" or controlSpec.Column == 2) and 2 or 1
@@ -4645,6 +4711,15 @@ connect(UserInputService.WindowFocusReleased, function()
     end
 end)
 Store:SubscribeAll(function(id, value)
+    for _, moduleFlag in ipairs(SlideBindings.moduleOrder) do
+        local metadata = SlideBindings.toggleMeta[moduleFlag]
+        if metadata and (id == metadata.bind or id == metadata.bind .. "_mode") then
+            if SlideBindings.heldKeys[moduleFlag] then setHolding(moduleFlag, false) end
+            if id == metadata.bind .. "_mode" and value == "Hold" and Flags[moduleFlag] then
+                setHolding(moduleFlag, false)
+            end
+        end
+    end
     if id == "ui_watermark" then SlideBindings.watermark.Visible = value == true end
     if id == "ui_keybindlist" then SlideBindings.keybindPanel.Visible = value == true end
     if refreshKeybindPanel then refreshKeybindPanel() end
