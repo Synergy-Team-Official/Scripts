@@ -4381,7 +4381,7 @@ function Module:_bindControl(spec, kind, nativeMethod, payload)
     local name, flag = prepareControl(self, spec)
     payload = payload or {}
     payload.id, payload.name, payload.desc = flag, name, spec.Description
-    payload.default = spec.Default
+    if payload.default == nil then payload.default = spec.Default end
     local nativeCard = self:_cardFor(spec)
     local nativeResult = nativeMethod(nativeCard, payload)
     local row = nativeCard.rows[#nativeCard.rows]
@@ -4490,7 +4490,7 @@ end
 Module.AddAssetGrid = Module.AssetGrid
 function Module:Textbox(spec)
     spec = controlOptions(spec, "Textbox")
-    return self:_bindControl(spec, "Textbox", Card.textInput, {maxLength = spec.MaxLength, default = tostring(spec.Default or ""), placeholder = spec.Placeholder, placeholderKey = spec.PlaceholderKey})
+    return self:_bindControl(spec, "Textbox", Card.textInput, {maxLength = spec.MaxLength, default = tostring(spec.Default or ""), placeholder = spec.Placeholder, placeholderKey = spec.PlaceholderKey, validate = spec.Validate, onCommit = spec.OnCommit})
 end
 function Module:Colorpicker(spec)
     spec = controlOptions(spec, "Colorpicker")
