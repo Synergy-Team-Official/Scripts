@@ -4397,6 +4397,14 @@ function Module:_bindControl(spec, kind, nativeMethod, payload)
     function control:Get() return self.Window:GetFlag(self.Flag) end
     function control:Set(value, silent) return self.Window:SetFlag(self.Flag, value, {Silent = silent == true, Source = "code"}) end
     function control:OnChanged(callback) return self.Window:OnChanged(self.Flag, callback) end
+    function control:SetVisible(visible)
+        if not self.Instance or not self.Instance.Parent then return false end
+        self.Instance.Visible = visible == true
+        return true
+    end
+    function control:IsVisible()
+        return self.Instance ~= nil and self.Instance.Parent ~= nil and self.Instance.Visible == true
+    end
     function control:Destroy()
         if self.Instance then self.Instance:Destroy() end
         self.Window.Controls[self.Flag] = nil
