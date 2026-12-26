@@ -4171,26 +4171,71 @@ function window:CreateMobileButton(options)
     return slideMobileToggle
 end
 local dragTarget
+local function collectVisibilityFade(window)
+    local entries = _SlideHelpers.collectFade(holder)
+    local targets = window.VisibilityFadeTargets
+    if not targets then
+        targets = setmetatable({}, {__mode = "k"})
+        window.VisibilityFadeTargets = targets
+    end
+    for _, entry in ipairs(entries) do
+        local instanceTargets = targets[entry[1]]
+        if not instanceTargets then
+            instanceTargets = {}
+            targets[entry[1]] = instanceTargets
+        end
+        local target = instanceTargets[entry[2]]
+        if target == nil then
+            target = entry[3]
+            instanceTargets[entry[2]] = target
+        end
+        entry[3] = target
+    end
+    return entries
+end
+local function restoreVisibilityFade(window)
+    for instance, properties in pairs(window.VisibilityFadeTargets or {}) do
+        if instance.Parent and instance:IsDescendantOf(holder) then
+            for property, target in pairs(properties) do instance[property] = target end
+        end
+    end
+end
+local function cancelVisibilityTweens(window)
+    for _, tween in ipairs(window.VisibilityTweens or {}) do
+        pcall(function() tween:Cancel() end)
+    end
+    table.clear(window.VisibilityTweens or {})
+end
+local function playVisibilityTween(window, instance, duration, goal, style, direction)
+    local tween = _SlideHelpers.tween(instance, duration, goal, style, direction)
+    if tween then
+        window.VisibilityTweens = window.VisibilityTweens or {}
+        window.VisibilityTweens[#window.VisibilityTweens + 1] = tween
+    end
+    return tween
+end
 function window:SetVisible(open)
     if self.Destroyed then return end
     open = open == true
     if self.Visible == open then return end
+    cancelVisibilityTweens(self)
+    restoreVisibilityFade(self)
     self.Visible = open
     closePopup()
     if open then
         self.VisibilityRevision = (self.VisibilityRevision or 0) + 1
         holder.Position = dragTarget + UDim2.fromOffset(0, 15)
         holder.Visible = true
-        local entries = _SlideHelpers.collectFade(holder)
+        local entries = collectVisibilityFade(self)
         for _, entry in ipairs(entries) do entry[1][entry[2]] = 1 end
-        for _, entry in ipairs(entries) do _SlideHelpers.tween(entry[1], 0.37, {[entry[2]] = entry[3]}, QUART) end
-        _SlideHelpers.tween(holder, 0.46, {Position = dragTarget}, QUINT)
+        for _, entry in ipairs(entries) do playVisibilityTween(self, entry[1], 0.37, {[entry[2]] = entry[3]}, QUART) end
+        playVisibilityTween(self, holder, 0.46, {Position = dragTarget}, QUINT)
     else
         local tick = (self.VisibilityRevision or 0) + 1
         self.VisibilityRevision = tick
-        local entries = _SlideHelpers.collectFade(holder)
-        for _, entry in ipairs(entries) do _SlideHelpers.tween(entry[1], 0.22, {[entry[2]] = 1}, QUAD, IN) end
-        _SlideHelpers.tween(holder, 0.24, {Position = dragTarget + UDim2.fromOffset(0, 15)}, QUAD, IN)
+        local entries = collectVisibilityFade(self)
+        for _, entry in ipairs(entries) do playVisibilityTween(self, entry[1], 0.22, {[entry[2]] = 1}, QUAD, IN) end
+        playVisibilityTween(self, holder, 0.24, {Position = dragTarget + UDim2.fromOffset(0, 15)}, QUAD, IN)
         uiDelay(0.24, function()
             if self.VisibilityRevision == tick and not self.Visible then
                 holder.Visible = false
