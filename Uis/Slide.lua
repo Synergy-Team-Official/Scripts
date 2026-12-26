@@ -16,6 +16,7 @@ Slide.IconSources = {
     ["Phosphor-Filled"] = "https://raw.githubusercontent.com/Skinny-yz/NullUI-Assets/main/icons/Phosphor%20Filled.luau",
     SF = "https://raw.githubusercontent.com/Skinny-yz/NullUI-Assets/main/icons/SFSymbols.luau",
 }
+local ICON_ATTEMPTS_PER_URL = 4
 local function normalizeAsset(value)
     if value == nil then return "" end
     if type(value) == "number" then return "rbxassetid://" .. tostring(math.floor(value)) end
@@ -134,6 +135,15 @@ function Slide:SetIconSource(source, url)
     self.IconSources[source] = url
     self.IconCache[source] = nil
 end
+local function jsdelivrIconFallback(url)
+    if type(url) ~= "string" then return nil end
+    local owner, repository, ref, path = url:match("^https://raw%.githubusercontent%.com/([^/]+)/([^/]+)/refs/heads/([^/]+)/(.+)$")
+    if not owner then
+        owner, repository, ref, path = url:match("^https://raw%.githubusercontent%.com/([^/]+)/([^/]+)/([^/]+)/(.+)$")
+    end
+    if not owner then return nil end
+    return "https://cdn.jsdelivr.net/gh/" .. owner .. "/" .. repository .. "@" .. ref .. "/" .. path
+end
 function Slide:ResolveIconAsync(value, callback)
     if type(value) ~= "string" then callback(normalizeAsset(value)); return end
     if value:match("^%d+$") or value:find("://", 1, true) then
@@ -152,10 +162,25 @@ function Slide:ResolveIconAsync(value, callback)
     self.IconLoading[source] = true
     task.spawn(function()
         local url = self.IconSources[source]
+        local urls = {}
+        if type(url) == "string" and url ~= "" then
+            urls[#urls + 1] = url
+            local fallbackUrl = jsdelivrIconFallback(url)
+            if fallbackUrl and fallbackUrl ~= url then urls[#urls + 1] = fallbackUrl end
+        end
         local ids
-        if url and type(loadstring) == "function" then
-            local ok, result = pcall(function() return loadstring(game:HttpGet(url))() end)
-            if ok and type(result) == "table" then ids = result end
+        if type(loadstring) == "function" then
+            for _, iconUrl in ipairs(urls) do
+                for attempt = 1, ICON_ATTEMPTS_PER_URL do
+                    local ok, result = pcall(function() return loadstring(game:HttpGet(iconUrl))() end)
+                    if ok and type(result) == "table" then
+                        ids = result
+                        break
+                    end
+                    if attempt < ICON_ATTEMPTS_PER_URL then task.wait(0.5 * attempt) end
+                end
+                if ids then break end
+            end
         end
         self.IconCache[source] = ids or false
         self.IconLoading[source] = nil
