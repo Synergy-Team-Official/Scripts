@@ -3004,7 +3004,7 @@ function Card:select(o)
                         local tileConnection = connect(tile.Activated, function()
                             if o.multiple then
                                 local nextValue = table.clone(type(Flags[o.id]) == "table" and Flags[o.id] or {})
-                                nextValue[name] = checked and nil or true
+                                if checked then nextValue[name] = nil else nextValue[name] = true end
                                 if _SlideHelpers.setFlag(o.id, nextValue) then rebuild() end
                             else
                                 if _SlideHelpers.setFlag(o.id, name) then closePopup() end
